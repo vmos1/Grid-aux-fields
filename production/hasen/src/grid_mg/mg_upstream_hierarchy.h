@@ -1,0 +1,520 @@
+// mg_upstream_hierarchy.h  (grid-perf-profile, branch mg-upstream-port)
+//
+// UpstreamMGHierarchy: the same three-level fp32 multigrid as GridMGHierarchy (GMG3 recipe,
+// grid_mg_params.h), assembled from upstream Grid's CURRENT multigrid classes instead of the
+// deprecated ones. Purpose: the side-by-side solve test of
+// __docs/2026_11_25_handoff_mg_port_to_upstream_classes.md ("Proposed first step"), then the
+// per-piece choice of what goes forward into the HMC.
+//
+// Upstream's ready-made chain (PVdagMMultiGridCoarsening / PVdagMMultiGridSolver,
+// PVdagMMultiGrid.h) asserts a 5D fine grid and hard-codes the domain-wall Pauli-Villars
+// operator, so it cannot take our 4D Wilson-clover Schur operator on the Odd checkerboard. This
+// file composes the classes underneath it, the way that chain does, for our operator:
+//
+//   piece                     ours (GridMGHierarchy)                    here (upstream classes)
+//   coarse operators L1, L2   DeprecatedGeneralCoarsenedMatrix,         MultiGeneralCoarsenedOperator
+//                             applied by ProbeMG::StencilCoarseApply    (unvectorised coarse space,
+//                             (vectorised fp32 coarse grids)            batched-GEMM apply on a D+1 grid)
+//   transfer L1, L2           Aggregation + ProbeMG::blockProjectFused  MultiRHSBlockProject
+//   V-cycles                  ProbeMG::MGPreconditioner                 MrhsTwoLevelMG,
+//                                                                       MrhsCoarseThreeLevelPrec
+//   Krylov (smoothers, coarse ProbeMG::FlexibleGCR                      PrecGeneralisedConjugateResidual-
+//   solves, outer)                                                      NonHermitian, MrhsPGCRNonHermitian
+//   fp64/fp32 seam            ProbeMG::PrecisionChangeAdaptor           MrhsMixedPrecPreconditioner
+//   coarsest level            1 GCR pass (tol 0.2) on A2 + 0.001        Bottom::Dense: DenseCoarseMatrix
+//                                                                       (exact inverse of A2), or
+//                                                                       Bottom::GCR: ours, on upstream's PGCR
+//
+// Every numerical setting is GridMGParams' (blocks, basis sizes, shifts, smoother and coarse
+// steps and tolerances, outer restart length), so the two hierarchies differ in code only,
+// except for three things the classes decide:
+//   * the coarsening's probe momenta (MultiGeneralCoarsenedOperator::CoarsenMomenta, K ~ L/3):
+//     the 9-point level-1 stencil does not hold the 2-hop Schur operator exactly, so the
+//     truncated coarse operator depends on the momenta (Galerkin defect, see CertifyLevel1);
+//   * the coarsest level when Bottom::Dense is chosen;
+//   * the level-2 near-null vectors are drawn from an RNG on a different grid layout, so they
+//     are statistically, not bitwise, equivalent to ours.
+//
+// The level-1 near-null vectors are an INPUT to Build(): the side-by-side test hands both
+// hierarchies the same vectors, so it compares the solve machinery alone. (Upstream's own
+// generator, Aggregation::CreateSubspaceGCR, draws its noise on the Even checkerboard whatever
+// the aggregation's parity, so it cannot be used on the Odd operator as it stands.)
+//
+// Lifetimes: grids are created in the constructor and outlive every level object; the coarse
+// operators hold their D+1 grid by pointer (SetGrid) and must let go before it dies, which
+// DestroyLevels() and the member order guarantee.
+//
+// Requires the fork's fix to MultiGeneralCoarsenedOperator::CoarsenOperator (phases carry the
+// subspace's checkerboard); without it the Odd coarsening aborts in CBFromExpression.
+
+#pragma once
+
+#include <Grid/Grid.h>
+#include <Grid/algorithms/multigrid/PVdagMMultiGrid.h>  // MrhsMultiGrid.h, DenseCoarseMatrix.h,
+                                                         // ShiftedLinearOperator (PVdagMOperators.h)
+
+#include "grid_mg_params.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace Grid {
+
+class UpstreamMGHierarchy {
+ public:
+  static constexpr int kNb1 = 2 * kNbasis;  // level-1 coarse dof per block (gamma5-doubled)
+  static constexpr int kNb2 = kNbasis2;     // level-2 coarse dof per block
+
+  typedef CompactWilsonCloverFermion<WilsonImplF, CompactCloverHelpers<WilsonImplF>> WCF_f;
+  typedef SchurDiagMooeeOperator<WCF_f, LatticeFermionF> SchurOpF;
+
+  // Unvectorised fp32 coarse space, as upstream's chain (CoarseScalar_t = sTComplexF).
+  typedef sTComplexF CComplexS;
+  typedef MultiGeneralCoarsenedOperator<vSpinColourVectorF, CComplexS, kNb1> Level1Op;
+  typedef Level1Op::CoarseVector CoarseVector1;
+  typedef CoarseVector1::vector_object L1Site;
+  typedef MultiGeneralCoarsenedOperator<L1Site, CComplexS, kNb2> Level2Op;
+  typedef Level2Op::CoarseVector CoarseVector2;
+  typedef MultiRHSBlockProject<LatticeFermionF> Projector1;
+  typedef MultiRHSBlockProject<CoarseVector1> Projector2;
+  typedef DenseCoarseMatrix<CComplexS, kNb2> DenseBottom;
+  typedef PrecGeneralisedConjugateResidualNonHermitian<LatticeFermionF> PGCRF;
+  typedef PrecGeneralisedConjugateResidualNonHermitian<CoarseVector1> PGCR1;
+  typedef PrecGeneralisedConjugateResidualNonHermitian<CoarseVector2> PGCR2;
+  typedef MrhsTwoLevelMG<LatticeFermionF, CoarseVector1, PGCRF, Projector1> VCycleF;
+  typedef MrhsCoarseThreeLevelPrec<CoarseVector1, CoarseVector2> VCycle1;
+  typedef MrhsMixedPrecPreconditioner<LatticeFermionD, LatticeFermionF> Seam;
+
+  enum class Bottom { Dense = 0, GCR = 1 };
+  static const char *BottomName(Bottom b) { return b == Bottom::Dense ? "dense" : "gcr"; }
+
+  struct BuildTimes {
+    double l1_coarsen = 0, l2_vectors = 0, l2_coarsen = 0, dense = 0, chains = 0, total = 0;
+  };
+
+  // schurF: the fp32 Schur operator at the donor mass (its gauge field imported by the caller).
+  // RBGridF / RBGridD: the fp32 and fp64 red-black fine grids (the seam converts between them).
+  // with_dense / with_gcr: which coarsest-level chains to build (at least one).
+  UpstreamMGHierarchy(SchurOpF &schurF, GridBase *GridF, GridBase *RBGridF, GridBase *RBGridD,
+                      int cb, const GridMGParams &params, bool with_dense, bool with_gcr,
+                      std::string name)
+      : schurF_(schurF), GridF_(GridF), RBGridF_(RBGridF), RBGridD_(RBGridD), cb_(cb),
+        params_(params), with_dense_(with_dense), with_gcr_(with_gcr), name_(std::move(name))
+  {
+    GRID_ASSERT(cb_ == Even || cb_ == Odd);
+    GRID_ASSERT(with_dense_ || with_gcr_);
+    const Coordinate fine = GridF_->GlobalDimensions();
+    const Coordinate procs = GridF_->_processors;
+    GRID_ASSERT(fine.size() == 4);
+    Coordinate c1 = fine, c2 = fine, ones4(std::vector<int>({1, 1, 1, 1}));
+    for (int d = 0; d < 4; ++d) {
+      GRID_ASSERT(fine[d] % params_.block[d] == 0);
+      c1[d] = fine[d] / params_.block[d];
+      GRID_ASSERT(c1[d] % params_.block2[d] == 0);
+      c2[d] = c1[d] / params_.block2[d];
+    }
+    GRID_ASSERT(params_.block[0] % 2 == 0);  // the red-black grid halves x
+    Coarse1_.reset(new GridCartesian(c1, ones4, procs));
+    Coarse2_.reset(new GridCartesian(c2, ones4, procs));
+    C1One_.reset(new GridCartesian(Mrhs(c1, 1), Ones5(), Mpi5(procs)));
+    C2One_.reset(new GridCartesian(Mrhs(c2, 1), Ones5(), Mpi5(procs)));
+    C1Batch_.reset(new GridCartesian(Mrhs(c1, kL2CoarsenBatch), Ones5(), Mpi5(procs)));
+    geom1_.reset(new NearestStencilGeometry4D(Coarse1_.get()));
+    geom2_.reset(new NearestStencilGeometry4D(Coarse2_.get()));
+    rng1_.reset(new GridParallelRNG(C1One_.get()));
+    std::cout << GridLogMessage << Tag() << "cb " << (cb_ == Odd ? "Odd" : "Even")
+              << " | level-1 " << GridMGParams::CoordinateString(c1) << " (npoint "
+              << geom1_->npoint << ", nbasis " << kNb1 << ") level-2 "
+              << GridMGParams::CoordinateString(c2) << " (npoint " << geom2_->npoint
+              << ", nbasis " << kNb2 << ") | bottoms" << (with_dense_ ? " dense" : "")
+              << (with_gcr_ ? " gcr" : "") << std::endl;
+  }
+
+  ~UpstreamMGHierarchy() { DestroyLevels(); }
+  UpstreamMGHierarchy(const UpstreamMGHierarchy &) = delete;
+  UpstreamMGHierarchy &operator=(const UpstreamMGHierarchy &) = delete;
+
+  // Build every level from the given level-1 near-null vectors (fp32, red-black, cb_). The
+  // vectors are copied: CoarsenOperator block-orthonormalises its input in place.
+  void Build(const std::vector<LatticeFermionF> &l1_vectors)
+  {
+    GRID_ASSERT((int)l1_vectors.size() == kNb1);
+    for (auto &v : l1_vectors) GRID_ASSERT(v.Checkerboard() == cb_);
+    const GridMGParams &p = params_;
+    DestroyLevels();
+    auto sync = [this]() -> double {
+      accelerator_barrier();
+      GridF_->Barrier();
+      return usecond();
+    };
+    const double t0 = sync();
+
+    // ---- level 1: coarsen the fp32 Schur operator; the projector keeps the basis ----------
+    L1_.reset(new Level1Op(*geom1_, Coarse1_.get()));
+    P1_.reset(new Projector1());
+    {
+      std::vector<LatticeFermionF> sub(l1_vectors);
+      L1_->CoarsenOperator(schurF_, sub, Coarse1_.get(), kL1CoarsenBatch, *P1_);
+    }
+    P1_->ReleaseScratch();
+    L1_->SetGrid(C1One_.get());
+    linop1_.reset(new NonHermitianLinearOperator<Level1Op, CoarseVector1>(*L1_));
+    shifted1_.reset(new ShiftedLinearOperator<CoarseVector1>(p.coarse_shift, *linop1_));
+    const double t1 = sync();
+
+    // ---- level 2 near-null vectors: GCR inverse iteration on A1 + coarse_shift ------------
+    // As ProbeMG::create_subspace_gcr (quiet, zero guess), on upstream's PGCR. The level-1
+    // operator applies only on its D+1 grid, so the iteration runs at Nrhs 1 and each vector
+    // is then extracted to the D dimensional level-1 grid the coarsening takes.
+    std::vector<CoarseVector1> psi;
+    psi.reserve(kNb2);
+    {
+      rng1_->SeedFixedIntegers(std::vector<int>({p.seed + 4, p.seed + 5, p.seed + 6, p.seed + 7}));
+      PGCR1 gen(p.l2_subspace_tol, p.l2_subspace_maxiter, *shifted1_, trivial1_,
+                p.l2_subspace_mmax, p.l2_subspace_nstep);
+      gen.Level(4);  // Level() renames, so it comes before Name()
+      gen.Name("L2vectors");
+      gen.SetZeroGuess(1);
+      CoarseVector1 noise(C1One_.get()), guess(C1One_.get());
+      for (int b = 0; b < kNb2; ++b) {
+        gaussian(*rng1_, noise);
+        RealD scale = std::pow(norm2(noise), -0.5);
+        noise = scale * noise;
+        for (int i = 0; i < p.l2_subspace_rounds; ++i) {
+          guess = Zero();
+          gen(noise, guess);
+          scale = std::pow(norm2(guess), -0.5);
+          noise = scale * guess;
+        }
+        psi.emplace_back(Coarse1_.get());
+        ExtractSliceFast(psi.back(), noise, 0, 0);
+      }
+    }
+    const double t2 = sync();
+
+    // ---- level 2: coarsen A1 + coarse_shift (multiRHS form, batch in the rhs direction) -----
+    L1_->SetGrid(C1Batch_.get());
+    L2_.reset(new Level2Op(*geom2_, Coarse2_.get()));
+    P2_.reset(new Projector2());
+    L2_->CoarsenOperator(*shifted1_, C1Batch_.get(), psi, Coarse2_.get(), *P2_);
+    P2_->ReleaseScratch();
+    psi.clear();
+    L1_->SetGrid(C1One_.get());
+    L2_->SetGrid(C2One_.get());
+    linop2_.reset(new NonHermitianLinearOperator<Level2Op, CoarseVector2>(*L2_));
+    shifted2_.reset(new ShiftedLinearOperator<CoarseVector2>(p.coarse2_shift, *linop2_));
+    const double t3 = sync();
+
+    // ---- coarsest level ----------------------------------------------------------------
+    if (with_dense_) {
+      dense_.reset(new DenseBottom(Coarse2_.get()));
+      dense_->Import(*L2_);
+      denseSolve_.reset(new MrhsDenseCCSolve<DenseBottom, CoarseVector2>(*dense_, 1));
+    }
+    const double t4 = sync();
+    if (with_gcr_) {
+      gcrBottom_.reset(new PGCR2(p.coarse2_tol, p.coarse2_maxiter, *shifted2_, trivial2_,
+                                 p.coarse2_mmax, p.coarse2_nstep));
+      gcrBottom_->Level(5);
+      gcrBottom_->Name("Cbottom");
+      gcrBottom_->SetZeroGuess(1);
+    }
+
+    // ---- the solve chains, one per coarsest level ---------------------------------------
+    shiftedSchurF_.reset(new ShiftedLinearOperator<LatticeFermionF>(p.smoother_shift, schurF_));
+    if (with_dense_) MakeChain(chains_[0], *denseSolve_);
+    if (with_gcr_) MakeChain(chains_[1], *gcrBottom_);
+    const double t5 = sync();
+
+    built_ = true;
+    times_.l1_coarsen = (t1 - t0) / 1.0e6;
+    times_.l2_vectors = (t2 - t1) / 1.0e6;
+    times_.l2_coarsen = (t3 - t2) / 1.0e6;
+    times_.dense = (t4 - t3) / 1.0e6;
+    times_.chains = (t5 - t4) / 1.0e6;
+    times_.total = (t5 - t0) / 1.0e6;
+    std::cout << GridLogMessage << Tag() << "build: level-1 coarsen " << times_.l1_coarsen
+              << " s, level-2 vectors " << times_.l2_vectors << " s, level-2 coarsen "
+              << times_.l2_coarsen << " s, dense bottom " << times_.dense << " s, chains "
+              << times_.chains << " s, total " << times_.total
+              << " s (level-1 vectors not included: an input)" << std::endl;
+  }
+
+  // The fp64 preconditioner an outer MrhsPGCRNonHermitian uses (the fp64/fp32 seam).
+  MrhsLinearFunction<LatticeFermionD> &Preconditioner(Bottom b)
+  {
+    Chain &c = chains_[(int)b];
+    GRID_ASSERT(built_ && c.seam);
+    return *c.seam;
+  }
+  bool Has(Bottom b) const { return b == Bottom::Dense ? with_dense_ : with_gcr_; }
+
+  // ---- diagnostics -------------------------------------------------------------------------
+  // Level-1 Galerkin defect ||A1 x - P^dag Mpc P x|| / ||A1 x|| on a random coarse vector,
+  // through the transfer the solve uses. At hops 1 the 9-point stencil cannot hold the 2-hop
+  // Mpc, so this is ~5e-2 (ours at 16^3: 4.7e-2), not rounding.
+  RealD CertifyLevel1()
+  {
+    GRID_ASSERT(built_);
+    CoarseVector1 xc(C1One_.get()), Acx(C1One_.get()), PtAPx(C1One_.get());
+    GridParallelRNG cRNG(C1One_.get());
+    cRNG.SeedFixedIntegers(std::vector<int>({21, 22, 23, 24}));
+    random(cRNG, xc);
+    L1_->M(xc, Acx);
+    std::vector<LatticeFermionF> Px(1, RBGridF_), APx(1, RBGridF_);
+    Px[0].Checkerboard() = cb_;
+    APx[0].Checkerboard() = cb_;
+    P1_->blockPromote(Px, xc);
+    Px[0].Checkerboard() = cb_;
+    schurF_.Op(Px[0], APx[0]);
+    P1_->blockProject(APx, PtAPx);
+    CoarseVector1 d(C1One_.get());
+    d = Acx - PtAPx;
+    return std::sqrt(norm2(d) / norm2(Acx));
+  }
+  // Level-2 Galerkin defect against A1 + coarse_shift (what level 2 coarsened). Level 1 is
+  // 9-point, so a 9-point level 2 is exact: expect fp32 rounding.
+  RealD CertifyLevel2()
+  {
+    GRID_ASSERT(built_);
+    CoarseVector2 xc(C2One_.get()), Acx(C2One_.get()), PtAPx(C2One_.get());
+    GridParallelRNG cRNG(C2One_.get());
+    cRNG.SeedFixedIntegers(std::vector<int>({31, 32, 33, 34}));
+    random(cRNG, xc);
+    L2_->M(xc, Acx);
+    CoarseVector1 Px(C1One_.get()), APx(C1One_.get());
+    P2_->blockPromote(Px, xc);
+    shifted1_->Op(Px, APx);
+    P2_->blockProject(APx, PtAPx);
+    CoarseVector2 d(C2One_.get());
+    d = Acx - PtAPx;
+    return std::sqrt(norm2(d) / norm2(Acx));
+  }
+  // Device memory held outside Grid's memory manager (BLAS stores, not evictable).
+  uint64_t DeviceBytes()
+  {
+    uint64_t b = 0;
+    if (P1_) b += P1_->DeviceBytes();
+    if (P2_) b += P2_->DeviceBytes();
+    if (L1_) b += L1_->DeviceBytes();
+    if (L2_) b += L2_->DeviceBytes();
+    if (dense_) b += dense_->DeviceBytes();
+    return b;
+  }
+  const BuildTimes &Times() const { return times_; }
+  const GridMGParams &Params() const { return params_; }
+  int Checkerboard() const { return cb_; }
+  const std::string &Name() const { return name_; }
+
+ private:
+  // Coarsening batches: level 1 projects this many phased basis vectors per call (fine fields
+  // held: one per batch slot); level 2 carries this many in the rhs direction of its D+1 grid.
+  static constexpr int kL1CoarsenBatch = 12;
+  static constexpr int kL2CoarsenBatch = 16;
+
+  struct Chain {
+    std::unique_ptr<PGCR1> l1Smoother;
+    std::unique_ptr<VCycle1> vcycle1;
+    std::unique_ptr<PGCR1> coarse1Solver;
+    std::unique_ptr<PGCRF> smootherF;
+    std::unique_ptr<VCycleF> vcycleF;
+    std::unique_ptr<Seam> seam;
+    void reset()
+    {
+      seam.reset();
+      vcycleF.reset();
+      smootherF.reset();
+      coarse1Solver.reset();
+      vcycle1.reset();
+      l1Smoother.reset();
+    }
+  };
+
+  // One full solve chain on a given coarsest-level solve; every setting is GridMGParams'.
+  void MakeChain(Chain &c, LinearFunction<CoarseVector2> &bottom)
+  {
+    const GridMGParams &p = params_;
+    // Level-1 post-smoother inside the level-2 cycle (ours: l1Smoother_).
+    c.l1Smoother.reset(new PGCR1(p.l1_smoother_tol, p.l1_smoother_maxiter, *shifted1_, trivial1_,
+                                 p.l1_smoother_mmax, p.l1_smoother_nstep));
+    c.l1Smoother->Level(4);
+    c.l1Smoother->Name("Csmoother");
+    c.l1Smoother->SetZeroGuess(1);
+    // Level-2 cycle preconditioning the level-1 solve (ours: precon2_). Residuals on
+    // A1 + coarse_shift, as ours.
+    c.vcycle1.reset(new VCycle1(*shifted1_, *c.l1Smoother, *P2_, bottom, Coarse1_.get(),
+                                Coarse2_.get(), C2One_.get(), 1));
+    // Level-1 solve (ours: coarse1Solver_).
+    c.coarse1Solver.reset(new PGCR1(p.coarse_tol, p.coarse_maxiter, *shifted1_, *c.vcycle1,
+                                    p.coarse_mmax, p.coarse_nstep));
+    c.coarse1Solver->Level(3);
+    c.coarse1Solver->Name("Couter");
+    c.coarse1Solver->SetZeroGuess(1);
+    // Fine post-smoother on Mpc + smoother_shift (ours: smootherF_).
+    c.smootherF.reset(new PGCRF(p.smoother_tol, p.smoother_maxiter, *shiftedSchurF_, trivialF_,
+                                p.smoother_mmax, p.smoother_nstep));
+    c.smootherF->Level(2);
+    c.smootherF->Name("Fsmoother");
+    c.smootherF->SetZeroGuess(1);
+    // Fine V-cycle (ours: preconF_): residuals on the unshifted Mpc, as ours.
+    c.vcycleF.reset(new VCycleF(schurF_, *c.smootherF, *P1_, *c.coarse1Solver, Coarse1_.get(),
+                                C1One_.get()));
+    c.seam.reset(new Seam(*c.vcycleF, RBGridD_, RBGridF_, 1));
+  }
+
+  void DestroyLevels()
+  {
+    // Reverse order of creation; the coarse operators release their D+1 grids on destruction,
+    // and every grid is a member declared earlier, so it is still alive here.
+    chains_[1].reset();
+    chains_[0].reset();
+    shiftedSchurF_.reset();
+    gcrBottom_.reset();
+    denseSolve_.reset();
+    dense_.reset();
+    shifted2_.reset();
+    linop2_.reset();
+    P2_.reset();
+    L2_.reset();
+    shifted1_.reset();
+    linop1_.reset();
+    P1_.reset();
+    L1_.reset();
+    built_ = false;
+  }
+
+  static Coordinate Mrhs(const Coordinate &c, int n)
+  {
+    return Coordinate(std::vector<int>({n, c[0], c[1], c[2], c[3]}));
+  }
+  static Coordinate Ones5() { return Coordinate(std::vector<int>({1, 1, 1, 1, 1})); }
+  static Coordinate Mpi5(const Coordinate &p)
+  {
+    return Coordinate(std::vector<int>({1, p[0], p[1], p[2], p[3]}));
+  }
+  std::string Tag() const { return "[UpstreamMG " + name_ + "] "; }
+
+  // ---- fixed for the hierarchy's life (declared first => destroyed last) ----
+  SchurOpF &schurF_;
+  GridBase *GridF_;
+  GridBase *RBGridF_;
+  GridBase *RBGridD_;
+  int cb_;
+  GridMGParams params_;
+  bool with_dense_, with_gcr_;
+  std::string name_;
+  std::unique_ptr<GridCartesian> Coarse1_, Coarse2_;     // D dimensional, unvectorised
+  std::unique_ptr<GridCartesian> C1One_, C2One_;         // D+1, Nrhs 1: the solve grids
+  std::unique_ptr<GridCartesian> C1Batch_;               // D+1: level-2 coarsening batch
+  std::unique_ptr<NearestStencilGeometry4D> geom1_, geom2_;
+  std::unique_ptr<GridParallelRNG> rng1_;
+  TrivialPrecon<LatticeFermionF> trivialF_;
+  TrivialPrecon<CoarseVector1> trivial1_;
+  TrivialPrecon<CoarseVector2> trivial2_;
+
+  // ---- level objects, destroyed and re-created by Build() ----
+  std::unique_ptr<Level1Op> L1_;
+  std::unique_ptr<Projector1> P1_;
+  std::unique_ptr<NonHermitianLinearOperator<Level1Op, CoarseVector1>> linop1_;
+  std::unique_ptr<ShiftedLinearOperator<CoarseVector1>> shifted1_;
+  std::unique_ptr<Level2Op> L2_;
+  std::unique_ptr<Projector2> P2_;
+  std::unique_ptr<NonHermitianLinearOperator<Level2Op, CoarseVector2>> linop2_;
+  std::unique_ptr<ShiftedLinearOperator<CoarseVector2>> shifted2_;
+  std::unique_ptr<DenseBottom> dense_;
+  std::unique_ptr<MrhsDenseCCSolve<DenseBottom, CoarseVector2>> denseSolve_;
+  std::unique_ptr<PGCR2> gcrBottom_;
+  std::unique_ptr<ShiftedLinearOperator<LatticeFermionF>> shiftedSchurF_;
+  Chain chains_[2];  // [Dense, GCR]
+
+  bool built_ = false;
+  BuildTimes times_;
+};
+
+// The rung solver contract of GridMGSchurSolver, on the hierarchy above:
+//   sol = (Mpc^dag Mpc)^-1 src  as  y = g5 Mpc^-1 (g5 src),  sol = Mpc^-1 y,
+// each Mpc solve a fresh fp64 MrhsPGCRNonHermitian (Nrhs 1) on the action's own linop from a
+// zero guess, at GridMGParams' outer restart length, then one true-residual check (the same
+// single extra Op as ours). MrhsPGCRNonHermitian also applies the operator once at
+// convergence for its own log line: one fine fp64 Op per Mpc solve more than ours.
+class UpstreamMGSchurSolver {
+ public:
+  struct SolveStats {
+    int iterations = 0;
+    RealD true_residual = 0;
+    double seconds = 0.0;
+  };
+
+  UpstreamMGSchurSolver(UpstreamMGHierarchy &H, UpstreamMGHierarchy::Bottom bottom, RealD tol,
+                        std::string name)
+      : H_(H), bottom_(bottom), tol_(tol), name_(std::move(name))
+  {
+    GRID_ASSERT(H_.Has(bottom_));
+    GRID_ASSERT(tol_ > 0.0);
+  }
+
+  void operator()(LinearOperatorBase<LatticeFermionD> &linop, const LatticeFermionD &src,
+                  LatticeFermionD &sol)
+  {
+    const int cb = H_.Checkerboard();
+    GRID_ASSERT(src.Checkerboard() == cb);
+    Gamma G5(Gamma::Algebra::Gamma5);
+    GridBase *grid = src.Grid();
+    LatticeFermionD b1(grid), y(grid), b2(grid);
+    b1 = G5 * src;
+    b1.Checkerboard() = cb;
+    y.Checkerboard() = cb;
+    last_[0] = Solve(linop, b1, y);
+    b2 = G5 * y;
+    b2.Checkerboard() = cb;
+    sol.Checkerboard() = cb;
+    last_[1] = Solve(linop, b2, sol);
+    sol.Checkerboard() = cb;
+  }
+
+  const SolveStats &Last(int which) const
+  {
+    GRID_ASSERT(which == 1 || which == 2);
+    return last_[which - 1];
+  }
+
+ private:
+  SolveStats Solve(LinearOperatorBase<LatticeFermionD> &linop, const LatticeFermionD &b,
+                   LatticeFermionD &x)
+  {
+    const GridMGParams &p = H_.Params();
+    SolveStats st;
+    const double t0 = usecond();
+    const RealD bnorm2 = norm2(b);
+    x = Zero();
+    x.Checkerboard() = b.Checkerboard();
+    if (bnorm2 == 0.0) return st;
+    MrhsPGCRNonHermitian<LatticeFermionD> gcr(tol_, p.outer_maxiter, linop,
+                                              H_.Preconditioner(bottom_), p.outer_mmax,
+                                              p.outer_nstep);
+    gcr.Name("Fouter " + name_);
+    gcr.SetZeroGuess(1);
+    std::vector<LatticeFermionD> vb(1, b), vx(1, x);
+    gcr(vb, vx);
+    x = vx[0];
+    x.Checkerboard() = b.Checkerboard();
+    st.iterations = gcr.steps;
+
+    LatticeFermionD r(b.Grid());
+    r.Checkerboard() = b.Checkerboard();
+    linop.Op(x, r);
+    r = r - b;
+    st.true_residual = std::sqrt(norm2(r) / bnorm2);
+    st.seconds = (usecond() - t0) / 1.0e6;
+    return st;
+  }
+
+  UpstreamMGHierarchy &H_;
+  UpstreamMGHierarchy::Bottom bottom_;
+  RealD tol_;
+  std::string name_;
+  SolveStats last_[2];
+};
+
+}  // namespace Grid

@@ -85,7 +85,7 @@ public:
 
   // Free the persistent history (e.g. when this solver is replaced by a
   // replayed polynomial): re-made on the next call if ever needed again.
-  void ReleaseHistory(void) { q.clear(); p.clear(); qq.clear(); hist_grid = nullptr; };
+  void ReleaseHistory(void) { q.clear(); p.clear(); qq.clear(); work.clear(); hist_grid = nullptr; };
 
 private:
   RealD   Tolerance;
@@ -107,6 +107,12 @@ private:
   std::vector<Field>  q;
   std::vector<Field>  p;
   std::vector<RealD>  qq;
+  // Persistent scratch, made with the history: [0] the true residual of
+  // operator(), [1] r and [2] Az of GCRnStep.  Allocated per call, these were
+  // a device allocation and free each in a multigrid, where the smoothers and
+  // coarse solves run thousands of times per solve and the allocation cache
+  // misses.  Every use writes the field before reading it.
+  std::vector<Field>  work;
   int FirstCycle = 0;
   int  LogCoeffs = 0;
   int  trivial_prec;      // Preconditioner is the identity: p == r, copies fold away
@@ -124,8 +130,10 @@ public:
     ssq=norm2(src);
     SSQ=ssq;
     rsq=Tolerance*Tolerance*ssq;
-      
-    Field r(src.Grid());
+
+    EnsureWork(src.Grid());
+    Field &r = work[0];
+    r.Checkerboard() = src.Checkerboard();
 
     PrecTimer.Reset();
     MatTimer.Reset();
@@ -164,6 +172,30 @@ public:
   }
 
 private:
+  ////////////////////////////////
+  // history for flexible orthog, and the scratch fields
+  ////////////////////////////////
+  // History arrays are PERSISTENT across calls (allocated once per grid,
+  // re-made only if the grid or mmax changes).  The per-call form
+  // std::vector<Field>(mmax,grid) built a temporary and copy-constructed it
+  // mmax times on every restart cycle -- measured ~5 ms per fine-smoother
+  // call.  Safe: every entry is written before it is read within a cycle
+  // (q[kp],p[kp] assigned before the northog loop can reach them), so no
+  // stale content is ever consumed.  The three scratch fields (`work`) follow
+  // the same rule and are made with the history; reserve() first, so a
+  // reference taken in operator() stays valid across GCRnStep.
+  void EnsureWork(GridBase *grid)
+  {
+    if ( hist_grid != grid || (int)q.size() != mmax || (int)work.size() != 3 ) {
+      q.clear(); p.clear(); work.clear();
+      q.reserve(mmax); p.reserve(mmax); work.reserve(3);
+      for(int i=0;i<mmax;i++){ q.emplace_back(grid); p.emplace_back(grid); }
+      for(int i=0;i<3;i++) work.emplace_back(grid);
+      qq.assign(mmax, 0.0);
+      hist_grid = grid;
+    }
+  }
+
   RealD GCRnStep(const Field &src, Field &psi,RealD rsq){
 
     RealD cp;
@@ -174,26 +206,11 @@ private:
 
     // Only r and one scratch for the restart residual; the new p/q directions
     // are produced directly in their persistent history slots.
-    Field r(grid);
-    Field Az(grid);
-
-    ////////////////////////////////
-    // history for flexible orthog
-    ////////////////////////////////
-    // History arrays are PERSISTENT across calls (allocated once per grid,
-    // re-made only if the grid or mmax changes).  The per-call form
-    // std::vector<Field>(mmax,grid) built a temporary and copy-constructed it
-    // mmax times on every restart cycle -- measured ~5 ms per fine-smoother
-    // call.  Safe: every entry is written before it is read within a cycle
-    // (q[kp],p[kp] assigned before the northog loop can reach them), so no
-    // stale content is ever consumed.
-    if ( hist_grid != grid || (int)q.size() != mmax ) {
-      q.clear(); p.clear();
-      q.reserve(mmax); p.reserve(mmax);
-      for(int i=0;i<mmax;i++){ q.emplace_back(grid); p.emplace_back(grid); }
-      qq.assign(mmax, 0.0);
-      hist_grid = grid;
-    }
+    EnsureWork(grid);
+    Field &r  = work[1];
+    Field &Az = work[2];
+    r.Checkerboard()  = src.Checkerboard();
+    Az.Checkerboard() = src.Checkerboard();
       
     GCRLogLevel<< "PGCR nStep("<<nstep<<")"<<std::endl;
 
