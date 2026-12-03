@@ -33,6 +33,9 @@ directory
 #define INTEGRATOR_INCLUDED
 
 #include <memory>
+// Force-max logging: HasenMaxLocalNorm2 = maxLocalNorm2 unless HASEN_GRID_DEVICE_MAXNORM=1
+// (device-side maximum, bit-identical; fork path beside Lattice_reduction.h).
+#include <Grid/qcd/action/pseudofermion/hasen/max_local_norm.h>
 
 NAMESPACE_BEGIN(Grid);
 
@@ -192,7 +195,7 @@ public:
       Real force_abs   = std::sqrt(norm2(force)/U.Grid()->gSites()); //average per-site norm.  nb. norm2(latt) = \sum_x norm2(latt[x]) 
       Real impulse_abs = force_abs * ep * HMC_MOMENTUM_DENOMINATOR;    
 
-      Real force_max   = std::sqrt(maxLocalNorm2(force));
+      Real force_max   = std::sqrt(HasenMaxLocalNorm2(force));
       Real impulse_max = force_max * ep * HMC_MOMENTUM_DENOMINATOR;    
 
       as[level].actions.at(a)->deriv_log(force_abs,force_max,impulse_abs,impulse_max);
@@ -216,7 +219,7 @@ public:
       Real force_abs   = std::sqrt(norm2(level_force)/U.Grid()->gSites()); //average per-site norm.  nb. norm2(latt) = \sum_x norm2(latt[x]) 
       Real impulse_abs = force_abs * ep * HMC_MOMENTUM_DENOMINATOR;    
 
-      Real force_max   = std::sqrt(maxLocalNorm2(level_force));
+      Real force_max   = std::sqrt(HasenMaxLocalNorm2(level_force));
       Real impulse_max = force_max * ep * HMC_MOMENTUM_DENOMINATOR;    
       LevelForces[level].actions.at(0)->deriv_log(force_abs,force_max,impulse_abs,impulse_max);
     }
@@ -329,7 +332,7 @@ public:
 
         force_abs   = std::sqrt(norm2(force)/U.Grid()->gSites());
         impulse_abs = force_abs * ep * HMC_MOMENTUM_DENOMINATOR;
-        force_max   = std::sqrt(maxLocalNorm2(force));
+        force_max   = std::sqrt(HasenMaxLocalNorm2(force));
         impulse_max = force_max * ep * HMC_MOMENTUM_DENOMINATOR;
 
         act->deriv_log(force_abs,force_max,impulse_abs,impulse_max);
@@ -347,7 +350,7 @@ public:
 
         force_abs   = std::sqrt(norm2(force)/U.Grid()->gSites());
         impulse_abs = force_abs * ep * HMC_MOMENTUM_DENOMINATOR;
-        force_max   = std::sqrt(maxLocalNorm2(force));
+        force_max   = std::sqrt(HasenMaxLocalNorm2(force));
         impulse_max = force_max * ep * HMC_MOMENTUM_DENOMINATOR;
 
         act->deriv_log(force_abs,force_max,impulse_abs,impulse_max);
@@ -383,7 +386,7 @@ public:
 
       Real force_abs   = std::sqrt(norm2(fsm)/U.Grid()->gSites());
       Real impulse_abs = force_abs * ep * HMC_MOMENTUM_DENOMINATOR;
-      Real force_max   = std::sqrt(maxLocalNorm2(fsm));
+      Real force_max   = std::sqrt(HasenMaxLocalNorm2(fsm));
       Real impulse_max = force_max * ep * HMC_MOMENTUM_DENOMINATOR;
 
       std::cout << GridLogIntegrator<< "["<<level<<"] batched smeared dt           : " << ep <<" ("<<n_smeared<<" smeared actions, one pullback)"<<std::endl;
@@ -397,8 +400,8 @@ public:
         diff = fsm - *force_ref;
         RealD n2d = norm2(diff);
         RealD n2r = norm2(*force_ref);
-        RealD mxd = std::sqrt(maxLocalNorm2(diff));
-        RealD mxr = std::sqrt(maxLocalNorm2(*force_ref));
+        RealD mxd = std::sqrt(HasenMaxLocalNorm2(diff));
+        RealD mxr = std::sqrt(HasenMaxLocalNorm2(*force_ref));
         std::streamsize prec = std::cout.precision();
         std::cout.precision(6);
         std::cout << GridLogMessage << "["<<level<<"] HASEN_GRID_BATCH_SMEAR_CHECK"
@@ -421,7 +424,7 @@ public:
       Real force_abs   = std::sqrt(norm2(level_force)/U.Grid()->gSites()); //average per-site norm.  nb. norm2(latt) = \sum_x norm2(latt[x])
       Real impulse_abs = force_abs * ep * HMC_MOMENTUM_DENOMINATOR;
 
-      Real force_max   = std::sqrt(maxLocalNorm2(level_force));
+      Real force_max   = std::sqrt(HasenMaxLocalNorm2(level_force));
       Real impulse_max = force_max * ep * HMC_MOMENTUM_DENOMINATOR;
       LevelForces[level].actions.at(0)->deriv_log(force_abs,force_max,impulse_abs,impulse_max);
     }

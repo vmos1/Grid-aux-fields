@@ -105,6 +105,8 @@
 // Fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE): header-only, src/clover_force/; the
 // carried action headers include it too.  Nothing in it runs unless the variable is 1.
 #include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
+// Padded-cell stout smearing and pullback (HASEN_GRID_PADDED_SMEAR): header-only.
+#include <Grid/qcd/action/pseudofermion/hasen/padded_stout.h>
 #ifdef GRID_HAVE_QUDA
 #include <Grid/qcd/action/pseudofermion/OneFlavourSchurCloverQudaForceRationalActionMP.h>
 #include <Grid/qcd/action/pseudofermion/TwoFlavourSchurCloverRatioActionQuda.h>
@@ -147,13 +149,9 @@ class TwoFlavourSchurCloverActionMP
   void deriv(const GaugeField &U, GaugeField &dSdU) override {
     // Refresh SP operator from the raw gauge field U (per-mu precisionChange).
     typename ImplF::GaugeField UmuF(opF_.GaugeGrid());
-    typename ImplD::GaugeLinkField U_d(U.Grid());
-    typename ImplF::GaugeLinkField U_f(opF_.GaugeGrid());
-    for (int mu = 0; mu < Nd; ++mu) {
-      U_d = PeekIndex<LorentzIndex>(U, mu);
-      precisionChange(U_f, U_d);
-      PokeIndex<LorentzIndex>(UmuF, U_f, mu);
-    }
+    // Per-direction loop, or one precisionChange with a persistent workspace under
+    // HASEN_GRID_FAST_LINKS=1 (hasen/fast_import.h): the same values.
+    HasenGaugeToSingle(UmuF, U);
     // The fork's import dispatch (hasen/fast_import.h), as for the fp64 operator in Base::deriv:
     // with HASEN_GRID_SHARE_FIELDSTRENGTH / HASEN_GRID_GPU_CLOVER_INV on, the fp32 clover term is
     // built and inverted on the device; with both off it is the stock opF_.ImportGauge(UmuF).
@@ -1933,8 +1931,14 @@ int main(int argc, char **argv) {
   }
 
   // ── Stout smearing ────────────────────────────────────────────────────────
+  // HASEN_GRID_PADDED_SMEAR=1: the same smearing and pullback without Cshift
+  // (hasen/padded_stout.h); unset = the stock SmearedConfiguration.
   Smear_Stout<PeriodicGimplR> Stout(stout_rho_inv);
-  SmearedConfiguration<PeriodicGimplR> Smear(&Grid_, stout_nsmear_inv, Stout);
+  std::unique_ptr<SmearedConfiguration<PeriodicGimplR>> SmearOwn(
+      PaddedSmearEnabled()
+          ? new PaddedSmearedConfiguration<PeriodicGimplR>(&Grid_, stout_nsmear_inv, Stout)
+          : new SmearedConfiguration<PeriodicGimplR>(&Grid_, stout_nsmear_inv, Stout));
+  SmearedConfiguration<PeriodicGimplR> &Smear = *SmearOwn;
   Smear.set_Field(Umu);
 
   // ── Force norm observer ───────────────────────────────────────────────────

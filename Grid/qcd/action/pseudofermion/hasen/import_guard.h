@@ -78,10 +78,23 @@ void GuardedImportGauge(Op &op, const GF &U) {
   if (current && e.last && e.last->Grid() == U.Grid()) {
     // Exact device-side test, one link direction at a time (temp = 1/4 of a GaugeField).
     same = true;
-    for (int mu = 0; mu < Nd && same; ++mu) {
-      auto d = PeekIndex<LorentzIndex>(U, mu);
-      d = d - PeekIndex<LorentzIndex>(*e.last, mu);
-      if (norm2(d) != 0.0) same = false;
+    if (FastLinksEnabled()) {
+      // HASEN_GRID_FAST_LINKS=1: the same test with the coalesced peek (fast_import.h): exact
+      // copies, the same differences and norm2, the same decision.
+      typedef Lattice<typename std::remove_reference<decltype(peekIndex<LorentzIndex>(typename GF::vector_object(), 0))>::type> Link;
+      Link d(U.Grid()), s(U.Grid());
+      for (int mu = 0; mu < Nd && same; ++mu) {
+        HasenPeekLorentz(d, U, mu);
+        HasenPeekLorentz(s, *e.last, mu);
+        d = d - s;
+        if (norm2(d) != 0.0) same = false;
+      }
+    } else {
+      for (int mu = 0; mu < Nd && same; ++mu) {
+        auto d = PeekIndex<LorentzIndex>(U, mu);
+        d = d - PeekIndex<LorentzIndex>(*e.last, mu);
+        if (norm2(d) != 0.0) same = false;
+      }
     }
   }
   if (same) {

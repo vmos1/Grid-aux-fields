@@ -21,8 +21,12 @@
 //      stock phase breakdown) and of the fast path per combination with phase timers
 //      (HASEN_GRID_IMPORT_TIMERS-style "ImportTimer" lines); "miss" alternates two gauge fields so
 //      every call recomputes the field strength.
+//   4. (force work plan 12-03) HASEN_GRID_FS_STENCIL's field strength vs WilsonLoops::FieldStrength,
+//      HASEN_GRID_FAST_LINKS's doubled links vs the stock ones and its whole-field fp32 copy vs the
+//      per-direction one, with timings (lines FSSTENCIL, FASTLINKS, TOSINGLE).
 // PASS: exact cases max |diff| == 0 on all 15 fields; gpu cases 0 on the 9 non-inverse fields and
-// inverse rel <= 1e-13 (fp64) / 1e-6 (fp32, both round the fp64 inverse to fp32).
+// inverse rel <= 1e-13 (fp64) / 1e-6 (fp32, both round the fp64 inverse to fp32); section 4 as
+// stated there.
 //
 // Usage (inside an allocation, 4 GPUs, one rank per GPU; run_test_grid_mg.sh with BIN= works):
 //   test_fast_import --grid 16.16.16.48 --mpi 1.1.2.2 [--cfg <lime>] [--mass -0.245]
@@ -236,6 +240,136 @@ void inverse_quality(const char *label, Op &op, const Snapshot<Op> &r, bool boss
               << " lambda_min=" << -neg_min_lmin << " lambda_max=" << max_lmax << std::endl;
 }
 
+// ---- force work plan 12-03: field strength through the padded stencil (HASEN_GRID_FS_STENCIL) ----
+template <class Impl>
+void stock_field_strength(typename Impl::GaugeLinkField *F[6], const typename Impl::GaugeField &U)
+{
+  // FastImportFieldStrength's stock body, called directly (the test does not read the switch)
+  WilsonLoops<Impl>::FieldStrength(*F[0], U, Zdir, Ydir);
+  WilsonLoops<Impl>::FieldStrength(*F[1], U, Zdir, Xdir);
+  WilsonLoops<Impl>::FieldStrength(*F[2], U, Ydir, Xdir);
+  WilsonLoops<Impl>::FieldStrength(*F[3], U, Tdir, Xdir);
+  WilsonLoops<Impl>::FieldStrength(*F[4], U, Tdir, Ydir);
+  WilsonLoops<Impl>::FieldStrength(*F[5], U, Tdir, Zdir);
+}
+template <class Impl>
+bool fs_stencil_case(const char *label, const typename Impl::GaugeField &U, double tol, int reps, bool boss)
+{
+  typedef typename Impl::GaugeLinkField GLF;
+  GridBase *g = U.Grid();
+  std::vector<GLF> Fr(6, GLF(g)), Fs(6, GLF(g));
+  GLF *pr[6], *ps[6];
+  for (int i = 0; i < 6; i++) { pr[i] = &Fr[i]; ps[i] = &Fs[i]; }
+  stock_field_strength<Impl>(pr, U);
+  FieldStrengthStencil<Impl>::Instance(g).Compute(ps, U);
+  double worst_abs = 0, worst_rel = 0;
+  for (int i = 0; i < 6; i++) {
+    Cmp c = compare(Fs[i], Fr[i]);
+    worst_abs = std::max(worst_abs, c.maxabs);
+    worst_rel = std::max(worst_rel, c.rel);
+  }
+  double t_stock = 1e300, t_sten = 1e300;
+  for (int r = 0; r < reps; r++) {
+    accelerator_barrier();
+    double t0 = usecond();
+    stock_field_strength<Impl>(pr, U);
+    accelerator_barrier();
+    t_stock = std::min(t_stock, (usecond() - t0) / 1e6);
+    t0 = usecond();
+    FieldStrengthStencil<Impl>::Instance(g).Compute(ps, U);
+    accelerator_barrier();
+    t_sten = std::min(t_sten, (usecond() - t0) / 1e6);
+  }
+  const bool ok = std::isfinite(worst_rel) && worst_rel <= tol;
+  if (boss)
+    std::cout << std::scientific << std::setprecision(3) << "FSSTENCIL " << label << " six fields max_abs_diff="
+              << worst_abs << " rel=" << worst_rel << (worst_abs == 0.0 ? " (exact)" : "") << std::fixed
+              << std::setprecision(6) << " best_s stock=" << t_stock << " stencil=" << t_sten
+              << (ok ? " ok" : " BAD") << std::endl;
+  return ok;
+}
+
+// ---- force work plan 12-03: doubled-link store with cached coordinates (HASEN_GRID_FAST_LINKS) ----
+template <class Impl, class Op, class GF>
+bool fast_links_case(const char *label, Op &op, const GF &U, const Snapshot<Op> &r, int reps, bool boss)
+{
+  scramble(op);
+  FastWilsonImportGauge<Impl>(op, U);
+  Cmp a = compare(op.Umu, r.Umu), b = compare(op.UmuEven, r.UmuEven), c = compare(op.UmuOdd, r.UmuOdd);
+  const double worst = std::max(a.maxabs, std::max(b.maxabs, c.maxabs));
+  WilsonFermion<Impl> &base = op;
+  double t_stock = 1e300, t_fast = 1e300;
+  for (int k = 0; k < reps; k++) {
+    accelerator_barrier();
+    double t0 = usecond();
+    base.WilsonFermion<Impl>::ImportGauge(U);
+    accelerator_barrier();
+    t_stock = std::min(t_stock, (usecond() - t0) / 1e6);
+    t0 = usecond();
+    FastWilsonImportGauge<Impl>(op, U);
+    accelerator_barrier();
+    t_fast = std::min(t_fast, (usecond() - t0) / 1e6);
+  }
+  const bool ok = (worst == 0.0);
+  if (boss)
+    std::cout << std::scientific << std::setprecision(3) << "FASTLINKS " << label << " Umu=" << a.maxabs
+              << " UmuEven=" << b.maxabs << " UmuOdd=" << c.maxabs << std::fixed << std::setprecision(6)
+              << " best_s stock_wilson_import=" << t_stock << " fast=" << t_fast << (ok ? " ok (exact)" : " BAD")
+              << std::endl;
+  return ok;
+}
+
+// ---- force work plan 12-03: compact clover term in one kernel (HASEN_GRID_FUSED_CLOVER_BUILD) ----
+template <class Impl, class Op, class GF>
+bool fused_clover_case(const char *label, Op &op, const GF &U, const Snapshot<Op> &r, int reps, bool boss)
+{
+  typedef typename Impl::GaugeLinkField GLF;
+  typedef WilsonCloverHelpers<Impl> Helpers;
+  typedef CompactWilsonCloverHelpers<Impl> CompactHelpers;
+  typedef CompactCloverHelpers<Impl> CloverHelpers;
+  typedef typename Op::CloverField CloverField;
+  GridBase *g = U.Grid();
+  std::vector<GLF> Fv(6, GLF(g));
+  GLF *pw[6];
+  const GLF *pc[6];
+  for (int i = 0; i < 6; i++) { pw[i] = &Fv[i]; pc[i] = &Fv[i]; }
+  stock_field_strength<Impl>(pw, U);
+  op.Diagonal = Zero();
+  op.Triangle = Zero();
+  FusedCompactCloverBuild<Impl>(pc, op.csw_r, op.csw_t, op.diag_mass, op.Diagonal, op.Triangle);
+  Cmp a = compare(op.Diagonal, r.D), b = compare(op.Triangle, r.T);
+  double t_stock = 1e300, t_fused = 1e300;
+  for (int k = 0; k < reps; k++) {
+    accelerator_barrier();
+    double t0 = usecond();
+    {
+      CloverField TmpOriginal(g), TmpInverse(g);
+      TmpOriginal  = Helpers::fillCloverYZ(Fv[0]) * op.csw_r;
+      TmpOriginal += Helpers::fillCloverXZ(Fv[1]) * op.csw_r;
+      TmpOriginal += Helpers::fillCloverXY(Fv[2]) * op.csw_r;
+      TmpOriginal += Helpers::fillCloverXT(Fv[3]) * op.csw_t;
+      TmpOriginal += Helpers::fillCloverYT(Fv[4]) * op.csw_t;
+      TmpOriginal += Helpers::fillCloverZT(Fv[5]) * op.csw_t;
+      CloverHelpers::InstantiateClover(TmpOriginal, TmpInverse, op.csw_t, op.diag_mass);
+      CompactHelpers::ConvertLayout(TmpOriginal, op.Diagonal, op.Triangle);
+      accelerator_barrier();
+    }
+    t_stock = std::min(t_stock, (usecond() - t0) / 1e6);
+    t0 = usecond();
+    FusedCompactCloverBuild<Impl>(pc, op.csw_r, op.csw_t, op.diag_mass, op.Diagonal, op.Triangle);
+    accelerator_barrier();
+    t_fused = std::min(t_fused, (usecond() - t0) / 1e6);
+  }
+  Cmp a2 = compare(op.Diagonal, r.D), b2 = compare(op.Triangle, r.T);
+  const bool ok = (a.maxabs == 0.0 && b.maxabs == 0.0 && a2.maxabs == 0.0 && b2.maxabs == 0.0);
+  if (boss)
+    std::cout << std::scientific << std::setprecision(3) << "FUSEDCLOVER " << label << " Diagonal=" << a.maxabs
+              << "/" << a.rel << " Triangle=" << b.maxabs << "/" << b.rel << std::fixed << std::setprecision(6)
+              << " best_s stock_build=" << t_stock << " fused=" << t_fused << (ok ? " ok (exact)" : " BAD")
+              << std::endl;
+  return ok;
+}
+
 template <class Op, class GF>
 double time_stock(Op &op, const GF &U, int reps)
 {
@@ -425,6 +559,38 @@ int main(int argc, char **argv)
       compare_all("D_thin_share1_gpu1", opT, refT, boss, mn, mi, ri);
       inverse_quality<WilsonImplD>("D_thin_share1_gpu1", opT, refT, boss);
       exact_case(mn == 0.0 && ri <= tol_inv_d, "D_thin_share1_gpu1 noninv exact, inverse roundoff");
+    }
+
+    // ---- 4. force work plan 12-03 (run before the timing section, which re-imports) ----
+    //   FS stencil: the six field-strength fields, padded stencil vs WilsonLoops::FieldStrength,
+    //     smeared and thin fp64 links and smeared fp32 links. PASS: rel <= 1e-14 (fp64), 1e-6
+    //     (fp32); expected exact.
+    //   Fast links: FastWilsonImportGauge vs the stock doubled links (Umu, UmuEven, UmuOdd of the
+    //     reference import). PASS: exact.
+    //   GaugeToSingle: one precisionChange of the whole GaugeField with a workspace vs the
+    //     per-direction loop (UsmF above). PASS: exact.
+    //   Fused clover build: Diagonal and Triangle from FusedCompactCloverBuild vs the reference
+    //     import's, fp64 at both masses and fp32. PASS: exact.
+    {
+      if (!fs_stencil_case<WilsonImplD>("D_smeared", Usm, 1e-14, reps, boss)) pass = false;
+      if (!fs_stencil_case<WilsonImplD>("D_thin", Umu, 1e-14, reps, boss)) pass = false;
+      if (!fs_stencil_case<WilsonImplF>("F_smeared", UsmF, 1e-6, reps, boss)) pass = false;
+      if (!fast_links_case<WilsonImplD>("D", op, Usm, ref, reps, boss)) pass = false;
+      if (!fast_links_case<WilsonImplF>("F", opF, UsmF, refF, reps, boss)) pass = false;
+      if (!fused_clover_case<WilsonImplD>("D", op, Usm, ref, reps, boss)) pass = false;
+      if (!fused_clover_case<WilsonImplD>("D_mass2", op2, Usm, ref2, reps, boss)) pass = false;
+      if (!fused_clover_case<WilsonImplF>("F", opF, UsmF, refF, reps, boss)) pass = false;
+      LatticeGaugeFieldF Uws(&GridF);
+      precisionChangeWorkspace ws(&GridF, &Grid_);
+      precisionChange(Uws, Usm, ws);
+      Cmp c = compare(Uws, UsmF);
+      if (c.maxabs != 0.0) pass = false;
+      if (boss)
+        std::cout << std::scientific << std::setprecision(3) << "TOSINGLE whole-field precisionChange vs per direction"
+                  << " max_abs_diff=" << c.maxabs << (c.maxabs == 0.0 ? " ok (exact)" : " BAD") << std::endl;
+      op.ImportGauge(Usm);  // leave the operators as the timing section expects
+      op2.ImportGauge(Usm);
+      opF.ImportGauge(UsmF);
     }
 
     // ---- 3. timing (best of reps) ----

@@ -97,15 +97,9 @@ class OneFlavourSchurCloverRationalActionMP
     // (Not FermOp.Umu, which is the internally-doubled -0.5*U storage and
     // would get re-doubled if fed to opF_.ImportGauge.)
     typename ImplF::GaugeField UmuF(opF_.GaugeGrid());
-    {
-      typename ImplD::GaugeLinkField U_d(U.Grid());
-      typename ImplF::GaugeLinkField U_f(opF_.GaugeGrid());
-      for (int mu = 0; mu < Nd; ++mu) {
-        U_d = PeekIndex<LorentzIndex>(U, mu);
-        precisionChange(U_f, U_d);
-        PokeIndex<LorentzIndex>(UmuF, U_f, mu);
-      }
-    }
+    // The per-direction PeekIndex / precisionChange / PokeIndex, or under HASEN_GRID_FAST_LINKS=1
+    // one precisionChange with a persistent workspace (hasen/fast_import.h): the same values.
+    HasenGaugeToSingle(UmuF, U);
     clk.lap(t_prec);
     GuardedImportGauge(opF_, UmuF);
     clk.lap(t_impF);
