@@ -40,8 +40,10 @@ src_of() {
 }
 
 # A timing test is linked as the HMC driver is (build_driver_fork.sh): without the HDF5
-# libraries, whose libquadmath makes every printf of the process 1.7x slower.
-LIBS_NOHDF5=$(printf '%s\n' $LIBS | grep -v -x -e '-lhdf5_cpp' -e '-lhdf5' | tr '\n' ' ')
+# libraries, whose libquadmath makes every printf of the process 1.7x slower. It also
+# takes -lcusolver: the dense coarsest level inverts its big leaves with cuSOLVER's
+# blocked LU (BatchedInverse.h, inverseLU), and grid-config --libs has no cuSOLVER.
+LIBS_NOHDF5="$(printf '%s\n' $LIBS | grep -v -x -e '-lhdf5_cpp' -e '-lhdf5' | tr '\n' ' ') -lcusolver"
 timing_test() { [ "$1" = test_mg_upstream_ab ]; }
 
 for t in $TESTS; do
