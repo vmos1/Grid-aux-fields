@@ -24,6 +24,41 @@ Author: Christoph Lehner <christoph@lhnr.de>
 
 #include <Grid/Grid_Eigen_Dense.h>
 
+NAMESPACE_BEGIN(Grid);
+//////////////////////////////////////////////////////////////////////////////
+// Persistent device scratch for the reductions.
+//
+// A reduction stages its per-site partials (inner products, norms) in one
+// device buffer and the block sums of the device tree in another.  Made per
+// call, as they were, each is a device allocation and free; in a multigrid
+// solve, where fields of several sizes are live (the levels), the allocation
+// cache misses, and they were cudaMalloc/cudaFree pairs, hundreds per solve,
+// each free a device-wide wait.  Every reduction is complete when it returns
+// (device wait, then the device-to-host copy of its result), so consecutive
+// reductions can share the memory: one buffer per role, grown to the largest
+// request and kept.  It holds the largest per-call temporary there has been,
+// which every call used to allocate anyway: the peak is unchanged.  Roles:
+// Sites (per-site partials), Sites2 (a second per-site array, as in
+// innerProductNorm) and Blocks (the block sums of the device tree).  Host
+// code, one reduction at a time, as Grid's reductions are.
+//////////////////////////////////////////////////////////////////////////////
+enum { ReductionScratchSites=0, ReductionScratchSites2=1, ReductionScratchBlocks=2, ReductionScratchRoles=3 };
+inline void *ReductionScratchBytes(int role, uint64_t bytes)
+{
+  static deviceVector<unsigned char> buf[ReductionScratchRoles];
+  GRID_ASSERT( (role>=0) && (role<ReductionScratchRoles) );
+  if ( bytes == 0 ) bytes = 1;
+  if ( buf[role].size() < bytes ) {
+    deviceVector<unsigned char>().swap(buf[role]);   // free the old one first
+    buf[role].resize(bytes);
+  }
+  return (void *)&buf[role][0];
+}
+template<class T> inline T *ReductionScratch(int role, uint64_t n)
+{
+  return (T *)ReductionScratchBytes(role, n*sizeof(T));
+}
+NAMESPACE_END(Grid);
 
 #if defined(GRID_CUDA)||defined(GRID_HIP)
 #include <Grid/lattice/Lattice_reduction_gpu.h>
@@ -271,19 +306,21 @@ inline ComplexD rankInnerProduct(const Lattice<vobj> &left,const Lattice<vobj> &
   
   // Might make all code paths go this way.
   typedef decltype(innerProduct(vobj(),vobj())) inner_t;
-  deviceVector<inner_t> inner_tmp(sites);
-  auto inner_tmp_v = &inner_tmp[0];
-    
+  // Persistent scratch (ReductionScratch), and no wait between the per-site
+  // kernel and the device sum, which runs on the same stream and waits itself.
+  auto inner_tmp_v = ReductionScratch<inner_t>(ReductionScratchSites,sites);
+
   {
     autoView( left_v , left, AcceleratorRead);
     autoView( right_v,right, AcceleratorRead);
 
     // GPU - SIMT lane compliance...
-    accelerator_for( ss, sites, nsimd,{
+    accelerator_forNB( ss, sites, nsimd,{
 	auto x_l = left_v(ss);
 	auto y_l = right_v(ss);
 	coalescedWrite(inner_tmp_v[ss],innerProduct(x_l,y_l));
     });
+    acceleratorFenceComputeStream();
   }
   // This is in single precision and fails some tests
   auto anrm = sumD(inner_tmp_v,sites);  
@@ -372,15 +409,15 @@ axpby_norm_fast(Lattice<vobj> &z,sobj a,sobj b,const Lattice<vobj> &x,const Latt
   autoView( y_v, y, AcceleratorRead);
   autoView( z_v, z, AcceleratorWrite);
   typedef decltype(innerProduct(x_v[0],y_v[0])) inner_t;
-  deviceVector<inner_t> inner_tmp;
-  inner_tmp.resize(sites);
-  auto inner_tmp_v = &inner_tmp[0];
+  // Persistent scratch; the device sum below waits for the kernel (as rankInnerProduct).
+  auto inner_tmp_v = ReductionScratch<inner_t>(ReductionScratchSites,sites);
 
-  accelerator_for( ss, sites, nsimd,{
+  accelerator_forNB( ss, sites, nsimd,{
       auto tmp = a*x_v(ss)+b*y_v(ss);
       coalescedWrite(inner_tmp_v[ss],innerProduct(tmp,tmp));
       coalescedWrite(z_v[ss],tmp);
   });
+  acceleratorFenceComputeStream();
   bool ok;
   nrm = real(TensorRemove(sumD(inner_tmp_v,sites)));
   ok = FlightRecorder::NormLog(real(nrm));
@@ -407,18 +444,18 @@ innerProductNorm(ComplexD& ip, RealD &nrm, const Lattice<vobj> &left,const Latti
   // GPU
   typedef decltype(innerProductD(vobj(),vobj())) inner_t;
   typedef decltype(innerProductD(vobj(),vobj())) norm_t;
-  deviceVector<inner_t> inner_tmp(sites);
-  deviceVector<norm_t>  norm_tmp(sites);
-  auto inner_tmp_v = &inner_tmp[0];
-  auto norm_tmp_v = &norm_tmp[0];
+  // Persistent scratch, two per-site arrays; the device sums below wait.
+  auto inner_tmp_v = ReductionScratch<inner_t>(ReductionScratchSites ,sites);
+  auto norm_tmp_v  = ReductionScratch<norm_t> (ReductionScratchSites2,sites);
   {
     autoView(left_v,left, AcceleratorRead);
     autoView(right_v,right,AcceleratorRead);
-    accelerator_for( ss, sites, 1,{
+    accelerator_forNB( ss, sites, 1,{
 	auto left_tmp = left_v[ss];
 	inner_tmp_v[ss]=innerProductD(left_tmp,right_v[ss]);
         norm_tmp_v [ss]=innerProductD(left_tmp,left_tmp);
       });
+    acceleratorFenceComputeStream();
   }
 
   tmp[0] = TensorRemove(sum(inner_tmp_v,sites));
@@ -852,11 +889,11 @@ void rankInnerProductMultiChunk(ComplexD *out,int m,
   }
   for(int j=m;j<B;j++) pack.set(j,h_v[0]);   // valid but unused lanes
 
-  deviceVector<batch_t> partial(sites);
-  batch_t *partial_v = &partial[0];
+  // Persistent scratch (ReductionScratch); the device sum below waits for the kernel.
+  batch_t *partial_v = ReductionScratch<batch_t>(ReductionScratchSites,sites);
   {
     autoView(right_v,right,AcceleratorRead);
-    accelerator_for(ss,sites,1,{
+    accelerator_forNB(ss,sites,1,{
 	auto r = right_v[ss];
 	batch_t acc;
 	for(int j=0;j<B;j++){
@@ -865,6 +902,7 @@ void rankInnerProductMultiChunk(ComplexD *out,int m,
 	}
 	partial_v[ss] = acc;
     });
+    acceleratorFenceComputeStream();
   }
   for(int j=0;j<m;j++) h_v[j].ViewClose();
 
@@ -963,8 +1001,8 @@ RealD axpyMultiNormImpl(Lattice<vobj> &z,const std::vector<ComplexD> &b,
   GridBase *grid = z.Grid();
   const uint64_t sites = grid->oSites();
 
-  deviceVector<inner_t> inner_tmp(do_norm ? sites : 1);
-  inner_t *inner_tmp_v = &inner_tmp[0];
+  // Persistent scratch (ReductionScratch), as the other reductions.
+  inner_t *inner_tmp_v = ReductionScratch<inner_t>(ReductionScratchSites, do_norm ? sites : 1);
 
   if ( m==0 ) {
     if ( from ) z = *from;

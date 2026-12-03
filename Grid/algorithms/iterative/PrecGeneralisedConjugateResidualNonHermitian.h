@@ -154,15 +154,22 @@ public:
 
 	SolverTimer.Stop();
 
-	Linop.Op(psi,r);
-	axpy(r,-1.0,src,r);
-	RealD tr = norm2(r);
-	GCRLogLevel<<"PGCR: Converged on iteration " <<steps
-		 << " computed residual "<<sqrt(cp/ssq)
-		 << " true residual "    <<sqrt(tr/ssq)
-		 << " target "           <<Tolerance <<std::endl;
+	// The true residual is for the log line alone (psi is final): one more
+	// operator application and a reduction per converged call, so it is
+	// computed only when the line is printed.  A multigrid runs its
+	// smoothers and coarse solves (this class) thousands of times per solve,
+	// with GridLogMessage switched off around them.
+	if ( GridLogMessage.isActive() ) {
+	  Linop.Op(psi,r);
+	  axpy(r,-1.0,src,r);
+	  RealD tr = norm2(r);
+	  GCRLogLevel<<"PGCR: Converged on iteration " <<steps
+		   << " computed residual "<<sqrt(cp/ssq)
+		   << " true residual "    <<sqrt(tr/ssq)
+		   << " target "           <<Tolerance <<std::endl;
 
-	GCRLogLevel<<"PGCR Time elapsed: Total  "<< SolverTimer.Elapsed() <<std::endl;
+	  GCRLogLevel<<"PGCR Time elapsed: Total  "<< SolverTimer.Elapsed() <<std::endl;
+	}
 	return;
       }
 

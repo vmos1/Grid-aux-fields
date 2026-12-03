@@ -113,6 +113,17 @@ public:
     InvalidatePointers();
   }
 
+  // Zero a BLAS buffer with a kernel on the compute stream, in order with the
+  // import kernel that fills it next.  acceleratorMemSet waits for the whole
+  // device after its memset: one more device-wide wait per project.
+  void ZeroOnComputeStream(deviceVector<scalar> &blas)
+  {
+    scalar *bp = &blas[0];
+    uint64_t n = blas.size();
+    accelerator_forNB(i, n, 1, { bp[i] = scalar(0.0); });
+    acceleratorFenceComputeStream();
+  }
+
   RealD blasNorm2(deviceVector<scalar> &blas)
   {
     scalar ss(0.0);
@@ -217,7 +228,7 @@ public:
 
     uint64_t sz = blas.size();
 
-    acceleratorMemSet(&blas[0],0,blas.size()*sizeof(scalar));
+    ZeroOnComputeStream(blas);
 
     Coordinate fine_rdimensions = fgrid->_rdimensions;
     Coordinate coarse_l = coarse_ldimensions;
@@ -316,7 +327,7 @@ public:
     int nvec = fine_mrhs_grid->_rdimensions[0];   // nrhs
 
     uint64_t sz = blas.size();
-    acceleratorMemSet(&blas[0],0,blas.size()*sizeof(scalar));
+    ZeroOnComputeStream(blas);
 
     Coordinate fine_mrhs_rdimensions = fine_mrhs_grid->_rdimensions;
     Coordinate fine_rdimensions(_ndimension);
@@ -1093,7 +1104,9 @@ public:
 		     Fd,
 		     scalar(0.0),  // wipe out C
 		     Cd);
-    BLAS.synchronise();
+    // Every caller exports C with a kernel on the GEMM's stream next: no
+    // device-wide wait (was synchronise()).
+    BLAS.streamOrdered();
   }
 
   // F_xr = Vxb Cbr
@@ -1112,7 +1125,7 @@ public:
 		     Cd,
 		     scalar(0.0),  // wipe out F
 		     Fd);
-    BLAS.synchronise();
+    BLAS.streamOrdered();   // as ProjectBLAS: the export of F follows on the stream
   }
 };
 

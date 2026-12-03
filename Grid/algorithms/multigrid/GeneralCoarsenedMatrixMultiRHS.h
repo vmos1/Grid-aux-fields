@@ -570,7 +570,9 @@ public:
     }
     GRID_ASSERT(j==unpadded_sites);
   }
-  template<class vobj> void GridtoBLAS(const Lattice<vobj> &from,deviceVector<typename vobj::scalar_object> &to)
+  // sync=0: the copy is left in flight on the compute stream (M, where only
+  // device work on that stream follows); the default waits for it, as before.
+  template<class vobj> void GridtoBLAS(const Lattice<vobj> &from,deviceVector<typename vobj::scalar_object> &to,int sync=1)
   {
   typedef typename vobj::scalar_object sobj;
   typedef typename vobj::scalar_type scalar_type;
@@ -597,7 +599,7 @@ public:
   auto to_v = &to[0];
 
   const int words=sizeof(vobj)/sizeof(vector_type);
-  accelerator_for(idx,nsite,1,{
+  accelerator_forNB(idx,nsite,1,{
       
       Coordinate from_coor, base;
       Lexicographic::CoorFromIndex(base,idx,LocalLatt);
@@ -616,7 +618,9 @@ public:
 	to[w] = stmp;
       }
     });
-  }    
+  if ( sync ) { accelerator_barrier(); }
+  else        { acceleratorFenceComputeStream(); }
+  }
   template<class vobj> void BLAStoGrid(Lattice<vobj> &grid,deviceVector<typename vobj::scalar_object> &in)
   {
   typedef typename vobj::scalar_object sobj;
@@ -645,7 +649,7 @@ public:
 
   const int words=sizeof(vobj)/sizeof(vector_type);
   accelerator_for(idx,nsite,1,{
-      
+
       Coordinate to_coor, base;
       Lexicographic::CoorFromIndex(base,idx,LocalLatt);
       for(int i=0;i<nd;i++){
@@ -1153,7 +1157,12 @@ public:
     // exactly the exchange; the PaddedCellFwd/BwdMPI markers inside it then
     // nest properly.
     // Padded into the persistent PadStage fields (no allocation per call).
+    // A one-hop stencil reads no corner of the halo, so every decomposed
+    // dimension is exchanged at once (ExchangePeriodicFaces: three kernels and
+    // one host wait instead of five kernels, three waits and a blocking
+    // exchange per dimension); wider stencils pad dimension by dimension.
     const CoarseVector &pin = [&]() -> const CoarseVector & { GRID_TRACE("CoarseExchange");
+                              if ( geom.Hops() == 1 ) return CellMulti->ExchangePeriodicFaces(in,PadStage);
                               return CellMulti->ExchangePeriodic(in,PadStage); }(); //padded input
     t_exch+=usecond();
 
@@ -1175,13 +1184,19 @@ public:
           + 2.0*osites*sizeof(siteVector)*npoint;
     
 
+    // From the exchange to the copy into `out`, every step is device work on
+    // the compute stream, the GEMMs included (GridBLAS runs there), each
+    // reading what the previous one wrote: none waits for the device.  The
+    // last copy (BLAStoGrid) waits, so `out` is complete on return, as after
+    // any Grid kernel.  Was: about 13 host waits for the device per apply.
     t_GtoB=-usecond();
     { GRID_TRACE("CoarseGridToBLAS");
-      GridtoBLAS(pin,BLAS_B);
+      GridtoBLAS(pin,BLAS_B,0);
     }
     t_GtoB+=usecond();
 
     GridBLAS BLAS;
+    BLAS.streamOrdered();   // the GEMMs read B (a no-op where the BLAS runs on the compute stream)
 
     t_mult=-usecond();
     { GRID_TRACE("CoarseStencilGEMM");
@@ -1200,7 +1215,7 @@ public:
 	const int64_t legs = KLegs(g);
 	const int64_t leg0 = (int64_t)g*KFold;
 	{ GRID_TRACE("CoarseLegGather");
-	  accelerator_for(idx, ns*legs*nrhs, 1, {
+	  accelerator_forNB(idx, ns*legs*nrhs, 1, {
 	      int64_t j  = idx % nrhs;          // right hand side  (column)
 	      int64_t t  = idx / nrhs;
 	      int64_t l  = t % legs;            // leg within the chunk
@@ -1209,6 +1224,7 @@ public:
 	      CoarseBLASScalar       *dst = bk + ((ss*nrhs + j)*legs + l)*nb;
 	      for(int i=0;i<nb;i++) dst[i] = src[i];
 	    });
+	  BLAS.streamOrdered();   // the GEMM reads the gather
 	}
 	RealD c = (g==0) ? 0.0 : 1.0;
 	BLAS.gemmBatched(nbasis,nrhs,legs*nbasis,
@@ -1219,9 +1235,9 @@ public:
 			 BLAS_CP);
 	// One gather buffer serves every chunk and the multiply is issued
 	// asynchronously, so the next chunk's gather must not start until this
-	// multiply has read it.  One synchronise per chunk, none when the whole
-	// stencil folds into a single call.
-	if ( g+1 < KChunks() ) BLAS.synchronise();
+	// multiply has read it.  The multiply and the gather share the compute
+	// stream, so stream order already holds the gather back: no host wait.
+	if ( g+1 < KChunks() ) BLAS.streamOrdered();
       }
     } else if ( LegGroup == 1 ) {
       for(int p=0;p<geom.npoint;p++){
@@ -1260,7 +1276,9 @@ public:
 			 BLAS_CPr);
       }
     }
-    BLAS.synchronise();
+    // Was synchronise(), a device-wide wait after every coarse apply: the
+    // kernels that read C below run on the GEMM's stream.
+    BLAS.streamOrdered();
     }
     t_mult+=usecond();
 
@@ -1272,16 +1290,17 @@ public:
       const int G = LegGroup;
       CoarseBLASScalar *dst = (CoarseBLASScalar *)&BLAS_C[0];
       CoarseBLASScalar *src = (CoarseBLASScalar *)&BLAS_Cg[0];
-      accelerator_for(i,nscalar,1,{
+      accelerator_forNB(i,nscalar,1,{
 	  CoarseBLASScalar sum = src[i];
 	  for(int l=1;l<G;l++) sum = sum + src[(int64_t)l*nscalar + i];
 	  dst[i] = sum;
 	});
+      acceleratorFenceComputeStream();
     }
 
     t_BtoG=-usecond();
     { GRID_TRACE("CoarseBLASToGrid");
-      BLAStoGrid(out,BLAS_C);
+      BLAStoGrid(out,BLAS_C);   // waits: the one host wait after the exchange
     }
     t_BtoG+=usecond();
     t_tot+=usecond();

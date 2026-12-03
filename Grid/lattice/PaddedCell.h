@@ -227,6 +227,25 @@ template<class vobj> inline void GatherSlice(deviceVector<vobj> &buf,
 }
 
 
+// Face table of PaddedCell::ExchangePeriodicFaces, a kernel argument (so at
+// namespace scope: nvcc takes no local type into a device lambda).  Face f is
+// one layer of one decomposed dimension; its sites are those of that layer of
+// the UNPADDED local volume, lexicographic over the other dimensions, so no
+// face contains a corner of the halo.  Unvectorised grids: oSite = sum of
+// coordinate times stride.
+struct PaddedCellFaceTable {
+  enum { MaxFaces = 32 };
+  int nfaces, nd;
+  int dim[MaxFaces];
+  int xs[MaxFaces];              // layer gathered from the input (unpadded coordinate)
+  int xt[MaxFaces];              // layer filled in the padded field (padded coordinate)
+  uint64_t start[MaxFaces+1];    // first site of face f in the buffers
+  int ldim[GRID_MAX_LATTICE_DIMENSION];
+  int off [GRID_MAX_LATTICE_DIMENSION];  // interior offset in the padded field
+  int istr[GRID_MAX_LATTICE_DIMENSION];  // oSite strides, unpadded
+  int ostr[GRID_MAX_LATTICE_DIMENSION];  // oSite strides, padded
+};
+
 class PaddedCell {
 public:
   GridCartesian * unpadded_grid;
@@ -374,6 +393,229 @@ public:
       s++;
     }
     return *cur;  // `in` itself when nothing is decomposed
+  }
+  //////////////////////////////////////////////////////////////////////////
+  // Faces-only exchange of every decomposed dimension at once, for a stencil
+  // that reads no corner of the halo: one hop, each point displaced along a
+  // single axis (NonLocalStencilGeometry::Hops()==1).
+  //
+  // ExchangePeriodic pads one dimension after another, each from the
+  // previous result, so that the later dimensions carry the corners.  That
+  // costs, per decomposed dimension, 2*depth gather and 2*depth scatter
+  // kernels, an interior copy, three host waits for the device, and an
+  // exchange that must complete before the next dimension can start: on a
+  // multigrid's coarse levels, where a field is a few thousand sites, these
+  // micro-kernels and waits were most of the coarse operator's time.  Here
+  // the faces of every dimension are gathered from `in` in one kernel, sent
+  // together, and scattered into the fully padded field in one kernel, next
+  // to one interior-copy kernel that overlaps the messages: three kernels and
+  // one host wait (before the sends) per call.  The padded field is kept by
+  // the caller in `stage` (one field on the fully padded grid, made on first
+  // use).  Its corners are zeroed when it is made and never written again,
+  // since a one-hop stencil never reads them; every other site is rewritten
+  // on every call.  At every site such a stencil reads, the result is the
+  // same as ExchangePeriodic's.
+  //
+  // Unvectorised fields only (vobj::Nsimd()==1: the coarse spaces of
+  // MultiGeneralCoarsenedOperator); a vectorised field takes the dimension by
+  // dimension path.  On return the padded field is complete in the compute
+  // stream's order but the host has not waited for it: device work that
+  // follows on that stream may read it; the host must accelerator_barrier()
+  // first.
+  //////////////////////////////////////////////////////////////////////////
+  template<class vobj>
+  inline const Lattice<vobj> &ExchangePeriodicFaces(const Lattice<vobj> &in,
+						    std::vector<Lattice<vobj> > &stage) const
+  {
+    if constexpr ( vobj::Nsimd() != 1 ) {
+      return ExchangePeriodic(in,stage);
+    } else {
+      typedef typename vobj::scalar_type scalar_type;
+      const int words = sizeof(vobj)/sizeof(scalar_type);
+
+      conformable(in.Grid(),unpadded_grid);
+      GridBase *grid = in.Grid();
+      Coordinate processors = unpadded_grid->_processors;
+      const int nd = grid->Nd();
+      int ndec = 0;
+      for(int d=0;d<nd;d++) if ( processors[d] > 1 ) ndec++;
+      if ( ndec == 0 ) return in;  // nothing decomposed: the padded grid IS the input grid
+
+      GridBase *pgrid = grids.back();  // padded in every decomposed dimension
+      if ( stage.size() != 1 || stage[0].Grid() != pgrid ) {
+	stage.clear();
+	stage.emplace_back(pgrid);
+	stage[0] = Zero();             // the corners: never written again
+      }
+      Lattice<vobj> &out = stage[0];
+      out.Checkerboard() = in.Checkerboard();
+
+      ////////////////////////////////////////////////////////////////////////
+      // Face table (PaddedCellFaceTable), passed to the kernels by value.
+      // Send slots, per decomposed dimension: depth low layers (to
+      // coordinate-1), then depth high layers (to coordinate+1).  Receive
+      // slot f takes what the neighbour put in its send slot f: the low
+      // layers of coordinate+1 fill my high halo, the high layers of
+      // coordinate-1 my low halo (the convention of Face_exchange).
+      ////////////////////////////////////////////////////////////////////////
+      PaddedCellFaceTable F;
+      GRID_ASSERT(2*depth*ndec <= (int)PaddedCellFaceTable::MaxFaces);
+      GRID_ASSERT(nd <= GRID_MAX_LATTICE_DIMENSION);
+      Coordinate ld = grid->_ldimensions;
+      F.nd = nd;
+      for(int d=0;d<nd;d++){
+	F.ldim[d] = ld[d];
+	F.off [d] = ( processors[d] > 1 ) ? depth : 0;
+	F.istr[d] = grid->_ostride[d];
+	F.ostr[d] = pgrid->_ostride[d];
+	GRID_ASSERT(pgrid->_ldimensions[d] == ld[d]+2*F.off[d]);
+	if ( processors[d] > 1 ) GRID_ASSERT(depth <= ld[d]);
+      }
+      const uint64_t lsites = grid->lSites();
+      int nf = 0;
+      F.start[0] = 0;
+      for(int d=0;d<nd;d++){
+	if ( processors[d] == 1 ) continue;
+	for(int dir=0;dir<2;dir++){
+	  for(int l=0;l<depth;l++){
+	    F.dim[nf] = d;
+	    F.xs [nf] = (dir==0) ? l             : ld[d]-depth+l;
+	    F.xt [nf] = (dir==0) ? depth+ld[d]+l : l;
+	    F.start[nf+1] = F.start[nf] + lsites/ld[d];
+	    nf++;
+	  }
+	}
+      }
+      F.nfaces = nf;
+      const uint64_t nface_sites = F.start[nf];
+
+      // Comms buffers: persistent and grow-only with a large floor, for the
+      // reasons given in Face_exchange (registration of small, reallocated
+      // device buffers).
+      static deviceVector<vobj> send_buf;
+      static deviceVector<vobj> recv_buf;
+      {
+	const size_t floor_elems = (4ull*1024*1024 + sizeof(vobj)-1)/sizeof(vobj);   // >= 4 MB
+	size_t need = std::max<size_t>((size_t)nface_sites, floor_elems);
+	if ( send_buf.size() < need ) send_buf.resize(need);
+	if ( recv_buf.size() < need ) recv_buf.resize(need);
+      }
+#ifndef ACCELERATOR_AWARE_MPI
+      static hostVector<vobj> hsend_buf;
+      static hostVector<vobj> hrecv_buf;
+      hsend_buf.resize(nface_sites);
+      hrecv_buf.resize(nface_sites);
+#endif
+      RealD t_tot = -usecond();
+
+      // (i) every face of every dimension, one kernel; thread = (site,word),
+      // word fastest, so neighbouring threads touch neighbouring words.
+      {
+	autoView(in_v, in, AcceleratorRead);
+	scalar_type *sb = (scalar_type *)&send_buf[0];
+	accelerator_forNB(idx, nface_sites*words, 1, {
+	    uint64_t w = idx % words;
+	    uint64_t e = idx / words;
+	    int f = 0;
+	    while ( e >= F.start[f+1] ) f++;
+	    uint64_t i = e - F.start[f];
+	    int d = F.dim[f];
+	    uint64_t so = 0;
+	    for(int k=0;k<F.nd;k++){
+	      int c;
+	      if ( k == d ) c = F.xs[f];
+	      else { c = i % F.ldim[k]; i /= F.ldim[k]; }
+	      so += (uint64_t)c*F.istr[k];
+	    }
+	    sb[e*words+w] = ((const scalar_type *)&in_v[so])[w];
+	  });
+      }
+      accelerator_barrier();  // the sends read the faces
+
+      // (ii) all messages at once
+      std::vector<MpiCommsRequest_t> reqs;
+      {
+	int f = 0;
+	for(int d=0;d<nd;d++){
+	  if ( processors[d] == 1 ) continue;
+	  int xmit_to_rank, recv_from_rank;   // coordinate-1, coordinate+1
+	  grid->ShiftedRanks(d,1,xmit_to_rank,recv_from_rank);
+	  for(int dir=0;dir<2;dir++){
+	    int dest = (dir==0) ? xmit_to_rank   : recv_from_rank;
+	    int from = (dir==0) ? recv_from_rank : xmit_to_rank;
+	    for(int l=0;l<depth;l++){
+	      int tag = l*1024 + d*2 + dir;
+	      uint64_t o = F.start[f];
+	      uint64_t bytes = (F.start[f+1]-F.start[f])*sizeof(vobj);
+#ifdef ACCELERATOR_AWARE_MPI
+	      grid->SendToRecvFromBegin(reqs,(void *)&send_buf[o],dest,(void *)&recv_buf[o],from,bytes,tag);
+#else
+	      acceleratorCopyFromDevice(&send_buf[o],&hsend_buf[o],bytes);
+	      grid->SendToRecvFromBegin(reqs,(void *)&hsend_buf[o],dest,(void *)&hrecv_buf[o],from,bytes,tag);
+#endif
+	      f++;
+	    }
+	  }
+	}
+      }
+
+      // (iii) interior, overlapping the messages
+      {
+	autoView(in_v , in , AcceleratorRead);
+	autoView(out_v, out, AcceleratorWrite);
+	accelerator_forNB(idx, lsites*words, 1, {
+	    uint64_t w = idx % words;
+	    uint64_t i = idx / words;
+	    uint64_t so = 0, to = 0;
+	    for(int k=0;k<F.nd;k++){
+	      int c = i % F.ldim[k]; i /= F.ldim[k];
+	      so += (uint64_t)c*F.istr[k];
+	      to += (uint64_t)(c+F.off[k])*F.ostr[k];
+	    }
+	    ((scalar_type *)&out_v[to])[w] = ((const scalar_type *)&in_v[so])[w];
+	  });
+      }
+
+      RealD t_comms = -usecond();
+      grid->CommsComplete(reqs);
+#ifndef ACCELERATOR_AWARE_MPI
+      acceleratorCopyToDevice(&hrecv_buf[0],&recv_buf[0],nface_sites*sizeof(vobj));
+#endif
+      t_comms += usecond();
+
+      // (iv) every received face into the halo, one kernel
+      {
+	autoView(out_v, out, AcceleratorWrite);
+	const scalar_type *rb = (const scalar_type *)&recv_buf[0];
+	accelerator_forNB(idx, nface_sites*words, 1, {
+	    uint64_t w = idx % words;
+	    uint64_t e = idx / words;
+	    int f = 0;
+	    while ( e >= F.start[f+1] ) f++;
+	    uint64_t i = e - F.start[f];
+	    int d = F.dim[f];
+	    uint64_t to = 0;
+	    for(int k=0;k<F.nd;k++){
+	      int c;
+	      if ( k == d ) c = F.xt[f];
+	      else { c = (i % F.ldim[k]) + F.off[k]; i /= F.ldim[k]; }
+	      to += (uint64_t)c*F.ostr[k];
+	    }
+	    ((scalar_type *)&out_v[to])[w] = rb[e*words+w];
+	  });
+      }
+      acceleratorFenceComputeStream();  // later work on the stream sees the padded field (SYCL)
+#ifdef GRID_UVM
+      accelerator_barrier();  // the host may touch a unified-memory field directly
+#endif
+      t_tot += usecond();
+      if ( GridLogPerformance.isActive() ) {
+	std::cout << GridLogPerformance << "PaddedCell::ExchangePeriodicFaces: " << nf
+		  << " faces, " << nface_sites*sizeof(vobj)/1.0e6 << " MB, comms "
+		  << t_comms/1000 << " ms, total " << t_tot/1000 << " ms" << std::endl;
+      }
+      return out;
+    }
   }
   // expand up one dim at a time
   template<class vobj>

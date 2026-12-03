@@ -145,6 +145,11 @@ public:
         std::cout << "GridBLAS: cuBLAS pointer mode "
                   << ((pm==CUBLAS_POINTER_MODE_DEVICE)?"DEVICE":"HOST") <<std::endl;
       }
+      // The BLAS calls run on Grid's compute stream, in order with the
+      // accelerator_for kernels around them (as the cuSOLVER handle of
+      // BatchedInverse.h).  A caller whose next step is a kernel on that
+      // stream then needs no device-wide wait (streamOrdered() below).
+      cublasSetStream(gridblasHandle, computeStream);
 #endif
 #ifdef GRID_HIP
       std::cout << "hipblasCreate"<<std::endl;
@@ -160,6 +165,8 @@ public:
         std::cout << "GridBLAS: hipBLAS pointer mode "
                   << ((pm==HIPBLAS_POINTER_MODE_DEVICE)?"DEVICE":"HOST") <<std::endl;
       }
+      // On Grid's compute stream, as the CUDA handle above.
+      GRID_ASSERT( hipblasSetStream(gridblasHandle, computeStream) == HIPBLAS_STATUS_SUCCESS );
 #endif
 #ifdef GRID_SYCL
       gridblasHandle = theGridAccelerator;
@@ -223,7 +230,26 @@ public:
     gridblasHandle->wait();
 #endif
   }
-  
+  // Order device work between Grid's compute stream and this handle, both
+  // ways, without a host wait where the backend allows: in place of
+  // synchronise() after a BLAS call whose result the next KERNEL reads, and
+  // before a BLAS call that reads what a non-blocking kernel (accelerator_forNB)
+  // wrote.  CUDA and HIP run the handle on computeStream (Init): stream order
+  // already does it.  SYCL: a barrier in the compute queue, which is also the
+  // handle's.  oneMKL has a queue of its own: there it waits.  A HOST that
+  // reads a result still needs synchronise().  In a multigrid solve the
+  // device-wide wait after every batched GEMV left the GPU idle while the host
+  // came back and launched the next kernel.
+  void streamOrdered(void)
+  {
+#ifdef GRID_ONE_MKL
+    accelerator_barrier();
+    gridblasHandle->wait();
+#else
+    acceleratorFenceComputeStream();
+#endif
+  }
+
   void gemmBatched(int m,int n, int k,
 		   ComplexD alpha,
 		   deviceVector<ComplexD*> &Amk,  // pointer list to matrices

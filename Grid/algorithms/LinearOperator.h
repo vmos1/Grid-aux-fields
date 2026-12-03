@@ -415,10 +415,28 @@ template<class Matrix,class Field>
  public:
     Matrix &_Mat;
     SchurDiagMooeeOperator (Matrix &Mat): _Mat(Mat){};
+ protected:
+    // The temporary of Mpc and MpcDag, kept between calls: made per call it
+    // was a device allocation and free on every application, which in a
+    // multigrid (thousands of applications per solve, fields of several sizes
+    // live) misses the allocation cache.  Made on first use, re-made if the
+    // grid changes; written before it is read on every call.  A copy of the
+    // operator makes its own.
+    struct MpcScratch {
+      std::unique_ptr<Field> f;
+      MpcScratch() {}
+      MpcScratch(const MpcScratch &) {}
+      MpcScratch &operator=(const MpcScratch &) { return *this; }
+      Field &Get(GridBase *grid) {
+	if ( !f || f->Grid() != grid ) f.reset(new Field(grid));
+	return *f;
+      }
+    } _MpcTmp;
+ public:
     virtual  void Mpc      (const Field &in, Field &out) {
-      Field tmp(in.Grid());
+      Field &tmp = _MpcTmp.Get(in.Grid());
       tmp.Checkerboard() = !in.Checkerboard();
-      
+
       _Mat.Meooe(in,tmp);
       _Mat.MooeeInv(tmp,out);
       _Mat.Meooe(out,tmp);
@@ -426,8 +444,8 @@ template<class Matrix,class Field>
       axpy(out,-1.0,tmp,out);
     }
     virtual void MpcDag   (const Field &in, Field &out){
-      Field tmp(in.Grid());
-	
+      Field &tmp = _MpcTmp.Get(in.Grid());
+
       _Mat.MeooeDag(in,tmp);
       _Mat.MooeeInvDag(tmp,out);
       _Mat.MeooeDag(out,tmp);
