@@ -32,6 +32,14 @@
 // solvers and V-cycles hold references to operators and aggregations, so all of them are owned
 // here, destroyed in reverse order before a rebuild and in the destructor. The OpCounts object
 // is per hierarchy (never share one between hierarchies).
+//
+// Upstream backend (UpstreamOptions::on, the driver's HASEN_GRID_MG_UPSTREAM=1, branch
+// mg-upstream-port): Build() makes the level-1 near-null vectors exactly as below (same
+// generator, same seed), then hands them to an UpstreamMGHierarchy (mg_upstream_hierarchy.h:
+// upstream Grid's current multigrid classes) instead of building our coarse levels, and frees
+// them (the upstream transfer keeps its own copy). Gauge import, generations, fingerprints and
+// the rebuild tiers are unchanged; the rung solvers then call UpstreamH().OuterSolve. Off (the
+// default) runs none of that code: today's path.
 
 #pragma once
 
@@ -42,6 +50,7 @@
 #include "grid_mg_params.h"
 #include "mg_components.h"
 #include "mg_solvers.h"
+#include "mg_upstream_hierarchy.h"
 
 #include <memory>
 #include <sstream>
@@ -49,6 +58,18 @@
 #include <vector>
 
 namespace Grid {
+
+// The upstream backend of GridMGHierarchy (see the file header). on = false is today's path.
+//   dense / gcr: which coarsest levels the upstream chains carry (at least one when on);
+//   rbGridD: the fp64 red-black grid of the action operators the rung solvers solve on.
+// At namespace scope, not nested: a nested struct with default member initialisers cannot be
+// a default argument of its enclosing class's constructor.
+struct GridMGUpstreamOptions {
+  bool on = false;
+  bool dense = false;
+  bool gcr = true;
+  GridBase *rbGridD = nullptr;
+};
 
 class GridMGHierarchy {
  public:
@@ -131,8 +152,11 @@ class GridMGHierarchy {
     return "";
   }
 
+  typedef GridMGUpstreamOptions UpstreamOptions;  // defined above the class (default argument)
+
   GridMGHierarchy(WCF_f &opF, GridCartesian *GridF, GridRedBlackCartesian *RBGridF, int cb,
-                  const GridMGParams &params, std::string name)
+                  const GridMGParams &params, std::string name,
+                  const UpstreamOptions &upstream = UpstreamOptions())
       : opF_(opF), GridF_(GridF), RBGridF_(RBGridF), cb_(cb), params_(params),
         name_(std::move(name)), UmuF_(GridF), schurF_(opF),
         countedSchurF_(schurF_, counts_.fine)
@@ -183,6 +207,17 @@ class GridMGHierarchy {
               << GridMGParams::CoordinateString(Coarse2F_->GlobalDimensions()) << " (rdim "
               << GridMGParams::CoordinateString(Coarse2F_->_rdimensions) << ", npoint "
               << geom2_->npoint << ")" << std::endl;
+    if (upstream.on) {
+      GRID_ASSERT(upstream.rbGridD != nullptr);
+      GRID_ASSERT(upstream.dense || upstream.gcr);
+      // Tallies into counts_, so the solve log's vcycle_applies keep their meaning.
+      upstream_.reset(new UpstreamMGHierarchy(schurF_, GridF_, RBGridF_, upstream.rbGridD, cb_,
+                                              params_, upstream.dense, upstream.gcr,
+                                              name_ + " upstream", &counts_));
+      std::cout << GridLogMessage << Tag() << "backend: upstream Grid multigrid classes"
+                << " (coarsest level:" << (upstream.dense ? " dense" : "")
+                << (upstream.gcr ? " gcr" : "") << ")" << std::endl;
+    }
   }
 
   ~GridMGHierarchy() { DestroyLevels(); }
@@ -262,6 +297,26 @@ class GridMGHierarchy {
     }
     for (int b = 0; b < 2 * kNbasis; ++b) GRID_ASSERT(UV_->subspace[b].Checkerboard() == cb_);
     const double t1 = sync();
+
+    // ---- upstream backend: upstream's classes from these vectors, then done ---------------
+    if (upstream_) {
+      upstream_->Build(UV_->subspace);
+      UV_.reset();  // the upstream transfer holds the basis (BLAS store): one copy, not two
+      const double tu = sync();
+      built_ = true;
+      needs_build_ = false;
+      rebuild_pending_ = false;
+      built_generation_ = generation_;
+      last_setup_s_ = (tu - t0) / 1.0e6;
+      const UpstreamMGHierarchy::BuildTimes &bt = upstream_->Times();
+      std::cout << GridLogMessage << Tag() << "build #" << builds_ << " (" << reason << ", gen "
+                << generation_ << "): level-1 vectors " << (t1 - t0) / 1.0e6
+                << " s, upstream classes " << (tu - t1) / 1.0e6 << " s (level-1 coarsen "
+                << bt.l1_coarsen << ", level-2 vectors " << bt.l2_vectors << ", level-2 coarsen "
+                << bt.l2_coarsen << ", dense bottom " << bt.dense << ", chains " << bt.chains
+                << "), total " << last_setup_s_ << " s" << std::endl;
+      return;
+    }
 
     // ---- level 1: coarsen Mpc (patch 04 makes CoarsenOperator parity-agnostic) ------------
     L1_.reset(new Level1Op(*geom1_, RBGridF_, Coarse1F_.get()));
@@ -396,6 +451,14 @@ class GridMGHierarchy {
     build_reason_ = "forced (hard tier)";
     Build();
   }
+  // Upstream backend (file header): on or off, which coarsest levels it carries, the built object.
+  bool Upstream() const { return upstream_ != nullptr; }
+  bool UpstreamHas(UpstreamMGHierarchy::Bottom b) const { return upstream_ && upstream_->Has(b); }
+  UpstreamMGHierarchy &UpstreamH()
+  {
+    GRID_ASSERT(upstream_ && built_);
+    return *upstream_;
+  }
   int Generation() const { return generation_; }
   bool Built() const { return built_; }
   bool NeedsBuild() const { return needs_build_; }
@@ -408,14 +471,14 @@ class GridMGHierarchy {
   const GridMGParams &Params() const { return params_; }
   const ProbeMG::OpCounts &Counts() const { return counts_; }
 
-  // ---- diagnostics access (the standalone test's Galerkin checks) ---------------------------
+  // ---- diagnostics access (the standalone test's Galerkin checks; our backend only) ---------
   SchurOpF &FineSchur() { return schurF_; }
-  Subspace1 &Level1Subspace() { GRID_ASSERT(built_); return *UV_; }
-  Level1Op &Level1Operator() { GRID_ASSERT(built_); return *L1_; }
+  Subspace1 &Level1Subspace() { GRID_ASSERT(built_ && UV_); return *UV_; }
+  Level1Op &Level1Operator() { GRID_ASSERT(built_ && L1_); return *L1_; }
   // The level-1 operator the level-1 solve and the level-2 coarsening use: A1 + coarse_shift.
-  LinearOperatorBase<CoarseVector1> &Level1Apply() { GRID_ASSERT(built_); return *counted1_; }
-  Subspace2 &Level2Subspace() { GRID_ASSERT(built_); return *Agg2_; }
-  Level2Op &Level2Operator() { GRID_ASSERT(built_); return *L2_; }
+  LinearOperatorBase<CoarseVector1> &Level1Apply() { GRID_ASSERT(built_ && counted1_); return *counted1_; }
+  Subspace2 &Level2Subspace() { GRID_ASSERT(built_ && Agg2_); return *Agg2_; }
+  Level2Op &Level2Operator() { GRID_ASSERT(built_ && L2_); return *L2_; }
   GridCartesian *Coarse1Grid() { return Coarse1F_.get(); }
   GridCartesian *Coarse2Grid() { return Coarse2F_.get(); }
   GridCartesian *FineGridF() { return GridF_; }
@@ -460,6 +523,8 @@ class GridMGHierarchy {
 
   void DestroyLevels()
   {
+    // Upstream backend: its level objects reference only schurF_ and counts_ (fixed members).
+    if (upstream_) upstream_->Release();
     // Reverse order of creation: every object below references something above it.
     preconMixed_.reset();
     preconF_.reset();
@@ -504,6 +569,9 @@ class GridMGHierarchy {
   TrivialPrecon<LatticeFermionF> trivialF_;
   TrivialPrecon<CoarseVector1> trivial1_;
   TrivialPrecon<CoarseVector2> trivial2_;
+  // Upstream backend: grids made once in the constructor, levels by its Build (null = off).
+  // After schurF_ and counts_, which it references, so it is destroyed before them.
+  std::unique_ptr<UpstreamMGHierarchy> upstream_;
 
   // ---- level objects, destroyed and re-created by Build() ----
   std::unique_ptr<Subspace1> UV_;

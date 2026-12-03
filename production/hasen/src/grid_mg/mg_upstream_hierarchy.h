@@ -2,9 +2,10 @@
 //
 // UpstreamMGHierarchy: the same three-level fp32 multigrid as GridMGHierarchy (GMG3 recipe,
 // grid_mg_params.h), assembled from upstream Grid's CURRENT multigrid classes instead of the
-// deprecated ones. Purpose: the side-by-side solve test of
-// __docs/2026_11_25_handoff_mg_port_to_upstream_classes.md ("Proposed first step"), then the
-// per-piece choice of what goes forward into the HMC.
+// deprecated ones. Used by the side-by-side solve test (test_mg_upstream_ab.cc) and, in the
+// HMC, as GridMGHierarchy's upstream backend (HASEN_GRID_MG_UPSTREAM=1): GridMGHierarchy makes
+// the level-1 near-null vectors and calls Build(); the rung solvers call OuterSolve(). Start:
+// __docs/2026_11_25_handoff_mg_port_to_upstream_classes.md.
 //
 // Upstream's ready-made chain (PVdagMMultiGridCoarsening / PVdagMMultiGridSolver,
 // PVdagMMultiGrid.h) asserts a 5D fine grid and hard-codes the domain-wall Pauli-Villars
@@ -54,6 +55,7 @@
                                                          // ShiftedLinearOperator (PVdagMOperators.h)
 
 #include "grid_mg_params.h"
+#include "mg_solvers.h"  // ProbeMG::CountingLinearOperator, OpCounts
 
 #include <memory>
 #include <string>
@@ -93,14 +95,21 @@ class UpstreamMGHierarchy {
     double l1_coarsen = 0, l2_vectors = 0, l2_coarsen = 0, dense = 0, chains = 0, total = 0;
   };
 
-  // schurF: the fp32 Schur operator at the donor mass (its gauge field imported by the caller).
+  // schurF: the fp32 Schur operator at the donor mass (its gauge field imported by the caller);
+  //   any LinearOperatorBase on the fp32 red-black grid (Op = Mpc).
   // RBGridF / RBGridD: the fp32 and fp64 red-black fine grids (the seam converts between them).
   // with_dense / with_gcr: which coarsest-level chains to build (at least one).
-  UpstreamMGHierarchy(SchurOpF &schurF, GridBase *GridF, GridBase *RBGridF, GridBase *RBGridD,
-                      int cb, const GridMGParams &params, bool with_dense, bool with_gcr,
-                      std::string name)
+  // counts: optional operator-application tallies (the HMC's per-solve log line): fine = Mpc
+  //   applications of the V-cycle and fine smoother, coarse = level-1 applications of the
+  //   level-1 solve, its smoother and the level-2 cycle, as GridMGHierarchy counts them.
+  UpstreamMGHierarchy(LinearOperatorBase<LatticeFermionF> &schurF, GridBase *GridF,
+                      GridBase *RBGridF, GridBase *RBGridD, int cb, const GridMGParams &params,
+                      bool with_dense, bool with_gcr, std::string name,
+                      ProbeMG::OpCounts *counts = nullptr)
       : schurF_(schurF), GridF_(GridF), RBGridF_(RBGridF), RBGridD_(RBGridD), cb_(cb),
-        params_(params), with_dense_(with_dense), with_gcr_(with_gcr), name_(std::move(name))
+        params_(params), with_dense_(with_dense), with_gcr_(with_gcr), name_(std::move(name)),
+        counts_(counts ? counts : &own_counts_),
+        countedSchurF_(schurF, counts_->fine)
   {
     GRID_ASSERT(cb_ == Even || cb_ == Odd);
     GRID_ASSERT(with_dense_ || with_gcr_);
@@ -161,6 +170,9 @@ class UpstreamMGHierarchy {
     L1_->SetGrid(C1One_.get());
     linop1_.reset(new NonHermitianLinearOperator<Level1Op, CoarseVector1>(*L1_));
     shifted1_.reset(new ShiftedLinearOperator<CoarseVector1>(p.coarse_shift, *linop1_));
+    // The level-1 operator of the solve chains, tallied (the coarsening and the level-2 vector
+    // generation below use shifted1_ itself, so builds do not count).
+    counted1_.reset(new ProbeMG::CountingLinearOperator<CoarseVector1>(*shifted1_, counts_->coarse));
     const double t1 = sync();
 
     // ---- level 2 near-null vectors: GCR inverse iteration on A1 + coarse_shift ------------
@@ -177,6 +189,7 @@ class UpstreamMGHierarchy {
       gen.Name("L2vectors");
       gen.SetZeroGuess(1);
       CoarseVector1 noise(C1One_.get()), guess(C1One_.get());
+      MuteSolverLog mute;  // the PGCR's per-step lines (upstream issue 22)
       for (int b = 0; b < kNb2; ++b) {
         gaussian(*rng1_, noise);
         RealD scale = std::pow(norm2(noise), -0.5);
@@ -222,7 +235,7 @@ class UpstreamMGHierarchy {
     }
 
     // ---- the solve chains, one per coarsest level ---------------------------------------
-    shiftedSchurF_.reset(new ShiftedLinearOperator<LatticeFermionF>(p.smoother_shift, schurF_));
+    shiftedSchurF_.reset(new ShiftedLinearOperator<LatticeFermionF>(p.smoother_shift, countedSchurF_));
     if (with_dense_) MakeChain(chains_[0], *denseSolve_);
     if (with_gcr_) MakeChain(chains_[1], *gcrBottom_);
     const double t5 = sync();
@@ -249,6 +262,44 @@ class UpstreamMGHierarchy {
     return *c.seam;
   }
   bool Has(Bottom b) const { return b == Bottom::Dense ? with_dense_ : with_gcr_; }
+  bool Built() const { return built_; }
+
+  // One fp64 Mpc solve of linop x = b from a zero guess at tolerance tol: upstream's outer
+  // Krylov (MrhsPGCRNonHermitian, Nrhs 1, GridMGParams' outer restart length) preconditioned by
+  // the chain of the chosen coarsest level. Returns the outer iteration count. The caller
+  // checks the true residual. The PGCR classes print every step on GridLogMessage, which --log
+  // cannot turn off (upstream issue 22): muted for the solve, restored after. MrhsPGCR applies
+  // the operator once more at convergence for its own (muted) log line.
+  int OuterSolve(LinearOperatorBase<LatticeFermionD> &linop, const LatticeFermionD &b,
+                 LatticeFermionD &x, RealD tol, Bottom bottom, const std::string &name)
+  {
+    const GridMGParams &p = params_;
+    x = Zero();
+    x.Checkerboard() = b.Checkerboard();
+    MrhsPGCRNonHermitian<LatticeFermionD> gcr(tol, p.outer_maxiter, linop, Preconditioner(bottom),
+                                              p.outer_mmax, p.outer_nstep);
+    gcr.Name("Fouter " + name);
+    gcr.SetZeroGuess(1);
+    std::vector<LatticeFermionD> vb(1, b), vx(1, x);
+    {
+      MuteSolverLog mute;
+      gcr(vb, vx);
+    }
+    x = vx[0];
+    x.Checkerboard() = b.Checkerboard();
+    return gcr.steps;
+  }
+
+  // Free every level object (coarse operators, transfers, dense bottom, chains); the grids
+  // stay. The caller's rebuild frees the old levels before it makes new near-null vectors.
+  void Release() { DestroyLevels(); }
+
+  // GridLogMessage off for a scope, its previous state restored on exit.
+  struct MuteSolverLog {
+    int was;
+    MuteSolverLog() : was(GridLogMessage.isActive()) { GridLogMessage.Active(0); }
+    ~MuteSolverLog() { GridLogMessage.Active(was); }
+  };
 
   // ---- diagnostics -------------------------------------------------------------------------
   // Level-1 Galerkin defect ||A1 x - P^dag Mpc P x|| / ||A1 x|| on a random coarse vector,
@@ -335,18 +386,19 @@ class UpstreamMGHierarchy {
   void MakeChain(Chain &c, LinearFunction<CoarseVector2> &bottom)
   {
     const GridMGParams &p = params_;
-    // Level-1 post-smoother inside the level-2 cycle (ours: l1Smoother_).
-    c.l1Smoother.reset(new PGCR1(p.l1_smoother_tol, p.l1_smoother_maxiter, *shifted1_, trivial1_,
+    // Level-1 post-smoother inside the level-2 cycle (ours: l1Smoother_). The level-1 operator
+    // A1 + coarse_shift is the tallied counted1_ throughout the chain, as ours (counted1_).
+    c.l1Smoother.reset(new PGCR1(p.l1_smoother_tol, p.l1_smoother_maxiter, *counted1_, trivial1_,
                                  p.l1_smoother_mmax, p.l1_smoother_nstep));
     c.l1Smoother->Level(4);
     c.l1Smoother->Name("Csmoother");
     c.l1Smoother->SetZeroGuess(1);
     // Level-2 cycle preconditioning the level-1 solve (ours: precon2_). Residuals on
     // A1 + coarse_shift, as ours.
-    c.vcycle1.reset(new VCycle1(*shifted1_, *c.l1Smoother, *P2_, bottom, Coarse1_.get(),
+    c.vcycle1.reset(new VCycle1(*counted1_, *c.l1Smoother, *P2_, bottom, Coarse1_.get(),
                                 Coarse2_.get(), C2One_.get(), 1));
     // Level-1 solve (ours: coarse1Solver_).
-    c.coarse1Solver.reset(new PGCR1(p.coarse_tol, p.coarse_maxiter, *shifted1_, *c.vcycle1,
+    c.coarse1Solver.reset(new PGCR1(p.coarse_tol, p.coarse_maxiter, *counted1_, *c.vcycle1,
                                     p.coarse_mmax, p.coarse_nstep));
     c.coarse1Solver->Level(3);
     c.coarse1Solver->Name("Couter");
@@ -357,9 +409,9 @@ class UpstreamMGHierarchy {
     c.smootherF->Level(2);
     c.smootherF->Name("Fsmoother");
     c.smootherF->SetZeroGuess(1);
-    // Fine V-cycle (ours: preconF_): residuals on the unshifted Mpc, as ours.
-    c.vcycleF.reset(new VCycleF(schurF_, *c.smootherF, *P1_, *c.coarse1Solver, Coarse1_.get(),
-                                C1One_.get()));
+    // Fine V-cycle (ours: preconF_): residuals on the unshifted Mpc, as ours (tallied).
+    c.vcycleF.reset(new VCycleF(countedSchurF_, *c.smootherF, *P1_, *c.coarse1Solver,
+                                Coarse1_.get(), C1One_.get()));
     c.seam.reset(new Seam(*c.vcycleF, RBGridD_, RBGridF_, 1));
   }
 
@@ -377,6 +429,7 @@ class UpstreamMGHierarchy {
     linop2_.reset();
     P2_.reset();
     L2_.reset();
+    counted1_.reset();
     shifted1_.reset();
     linop1_.reset();
     P1_.reset();
@@ -396,7 +449,7 @@ class UpstreamMGHierarchy {
   std::string Tag() const { return "[UpstreamMG " + name_ + "] "; }
 
   // ---- fixed for the hierarchy's life (declared first => destroyed last) ----
-  SchurOpF &schurF_;
+  LinearOperatorBase<LatticeFermionF> &schurF_;
   GridBase *GridF_;
   GridBase *RBGridF_;
   GridBase *RBGridD_;
@@ -404,6 +457,9 @@ class UpstreamMGHierarchy {
   GridMGParams params_;
   bool with_dense_, with_gcr_;
   std::string name_;
+  ProbeMG::OpCounts own_counts_;  // used when the caller passes no tallies
+  ProbeMG::OpCounts *counts_;     // initialised before countedSchurF_ (declaration order)
+  ProbeMG::CountingLinearOperator<LatticeFermionF> countedSchurF_;
   std::unique_ptr<GridCartesian> Coarse1_, Coarse2_;     // D dimensional, unvectorised
   std::unique_ptr<GridCartesian> C1One_, C2One_;         // D+1, Nrhs 1: the solve grids
   std::unique_ptr<GridCartesian> C1Batch_;               // D+1: level-2 coarsening batch
@@ -418,6 +474,7 @@ class UpstreamMGHierarchy {
   std::unique_ptr<Projector1> P1_;
   std::unique_ptr<NonHermitianLinearOperator<Level1Op, CoarseVector1>> linop1_;
   std::unique_ptr<ShiftedLinearOperator<CoarseVector1>> shifted1_;
+  std::unique_ptr<ProbeMG::CountingLinearOperator<CoarseVector1>> counted1_;
   std::unique_ptr<Level2Op> L2_;
   std::unique_ptr<Projector2> P2_;
   std::unique_ptr<NonHermitianLinearOperator<Level2Op, CoarseVector2>> linop2_;
@@ -432,12 +489,12 @@ class UpstreamMGHierarchy {
   BuildTimes times_;
 };
 
-// The rung solver contract of GridMGSchurSolver, on the hierarchy above:
+// The standalone test's form of the rung solver contract of GridMGSchurSolver:
 //   sol = (Mpc^dag Mpc)^-1 src  as  y = g5 Mpc^-1 (g5 src),  sol = Mpc^-1 y,
-// each Mpc solve a fresh fp64 MrhsPGCRNonHermitian (Nrhs 1) on the action's own linop from a
-// zero guess, at GridMGParams' outer restart length, then one true-residual check (the same
-// single extra Op as ours). MrhsPGCRNonHermitian also applies the operator once at
-// convergence for its own log line: one fine fp64 Op per Mpc solve more than ours.
+// each Mpc solve UpstreamMGHierarchy::OuterSolve (the same call the HMC's GridMGSchurSolver
+// makes with HASEN_GRID_MG_UPSTREAM=1), then one true-residual check (the same single extra Op
+// as ours). MrhsPGCRNonHermitian also applies the operator once at convergence for its own log
+// line: one fine fp64 Op per Mpc solve more than ours.
 class UpstreamMGSchurSolver {
  public:
   struct SolveStats {
@@ -483,23 +540,13 @@ class UpstreamMGSchurSolver {
   SolveStats Solve(LinearOperatorBase<LatticeFermionD> &linop, const LatticeFermionD &b,
                    LatticeFermionD &x)
   {
-    const GridMGParams &p = H_.Params();
     SolveStats st;
     const double t0 = usecond();
     const RealD bnorm2 = norm2(b);
     x = Zero();
     x.Checkerboard() = b.Checkerboard();
     if (bnorm2 == 0.0) return st;
-    MrhsPGCRNonHermitian<LatticeFermionD> gcr(tol_, p.outer_maxiter, linop,
-                                              H_.Preconditioner(bottom_), p.outer_mmax,
-                                              p.outer_nstep);
-    gcr.Name("Fouter " + name_);
-    gcr.SetZeroGuess(1);
-    std::vector<LatticeFermionD> vb(1, b), vx(1, x);
-    gcr(vb, vx);
-    x = vx[0];
-    x.Checkerboard() = b.Checkerboard();
-    st.iterations = gcr.steps;
+    st.iterations = H_.OuterSolve(linop, b, x, tol_, bottom_, name_);
 
     LatticeFermionD r(b.Grid());
     r.Checkerboard() = b.Checkerboard();

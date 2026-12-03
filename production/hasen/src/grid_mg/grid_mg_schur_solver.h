@@ -13,7 +13,9 @@
 //     y = g5 Mpc^-1 (g5 src),   sol = Mpc^-1 y.
 //
 // Each Mpc solve is a FRESH fp64 ProbeMG::FlexibleGCR on the action's own linop from a zero
-// guess, preconditioned by the shared GridMGHierarchy (fp32). Correctness therefore never
+// guess, preconditioned by the shared GridMGHierarchy (fp32); with the hierarchy's upstream
+// backend (HASEN_GRID_MG_UPSTREAM=1) it is upstream's MrhsPGCRNonHermitian on the dense or GCR
+// coarsest level's chain (UpstreamMGHierarchy::OuterSolve). Correctness therefore never
 // depends on the hierarchy's age: the multigrid only preconditions. After each solve one extra
 // linop.Op gives the true relative residual |Mpc x - b| / |b|, which is logged and drives the
 // two rebuild tiers:
@@ -54,8 +56,11 @@ class GridMGSchurSolver : public RungSolverBase {
 
   // donor: this rung's SetGauge forwards to the hierarchy. Sharing rungs pass false: within a
   // force evaluation the gauge is the same object, so the donor's import is exact for them too.
-  GridMGSchurSolver(GridMGHierarchy &H, RealD tol, int cb, std::string name, bool donor)
-      : H_(H), tol_(tol), cb_(cb), name_(std::move(name)), donor_(donor)
+  // dense: on a hierarchy with the upstream backend, precondition with the exact dense
+  // coarsest-level solve (else the GCR one, ours); must be false on our backend.
+  GridMGSchurSolver(GridMGHierarchy &H, RealD tol, int cb, std::string name, bool donor,
+                    bool dense = false)
+      : H_(H), tol_(tol), cb_(cb), name_(std::move(name)), donor_(donor), dense_(dense)
   {
     GRID_ASSERT(cb_ == Even || cb_ == Odd);
     if (H_.Checkerboard() != cb_) {
@@ -64,6 +69,16 @@ class GridMGSchurSolver : public RungSolverBase {
       GRID_ASSERT(0);
     }
     GRID_ASSERT(tol_ > 0.0);
+    if (dense_ && !H_.UpstreamHas(UpstreamMGHierarchy::Bottom::Dense)) {
+      std::cout << GridLogError << Tag() << "dense coarsest level asked for, but the hierarchy "
+                << "has no upstream backend with a dense bottom" << std::endl;
+      GRID_ASSERT(0);
+    }
+    if (!dense_ && H_.Upstream() && !H_.UpstreamHas(UpstreamMGHierarchy::Bottom::GCR)) {
+      std::cout << GridLogError << Tag() << "GCR coarsest level asked for, but the upstream "
+                << "backend was built without it" << std::endl;
+      GRID_ASSERT(0);
+    }
   }
 
   // M3, the MG heatbath (HASEN_GRID_MG_HEATBATH_RUNGS): a NON-donor solver whose solve can run
@@ -151,17 +166,24 @@ class GridMGSchurSolver : public RungSolverBase {
     const double t0 = usecond();
     x = Zero();
     x.Checkerboard() = b.Checkerboard();
-    ProbeMG::FlexibleGCR<LatticeFermionD> gcr(tol_, p.outer_maxiter, linop, H_.Preconditioner(),
-                                              p.outer_mmax, p.outer_nstep);
-    gcr.Level(1);
-    gcr.verbose = (p.verbose >= 2) ? 1 : 0;
-    // The probe's outer settings: zero_guess stays false (one Op on the first cycle, the
-    // measured best2 behaviour) and the verify block is off because the residual is checked
-    // below instead, by the same single extra Op.
-    gcr.zero_guess = false;
-    gcr.verify_residual = false;
-    gcr(b, x);
-    st.iterations = gcr.steps;
+    if (H_.Upstream()) {
+      // Upstream backend: upstream's outer Krylov on the chosen coarsest level's chain.
+      st.iterations = H_.UpstreamH().OuterSolve(
+          linop, b, x, tol_,
+          dense_ ? UpstreamMGHierarchy::Bottom::Dense : UpstreamMGHierarchy::Bottom::GCR, name_);
+    } else {
+      ProbeMG::FlexibleGCR<LatticeFermionD> gcr(tol_, p.outer_maxiter, linop, H_.Preconditioner(),
+                                                p.outer_mmax, p.outer_nstep);
+      gcr.Level(1);
+      gcr.verbose = (p.verbose >= 2) ? 1 : 0;
+      // The probe's outer settings: zero_guess stays false (one Op on the first cycle, the
+      // measured best2 behaviour) and the verify block is off because the residual is checked
+      // below instead, by the same single extra Op.
+      gcr.zero_guess = false;
+      gcr.verify_residual = false;
+      gcr(b, x);
+      st.iterations = gcr.steps;
+    }
 
     LatticeFermion r(b.Grid());
     r.Checkerboard() = b.Checkerboard();
@@ -218,7 +240,9 @@ class GridMGSchurSolver : public RungSolverBase {
               << " true_rel_residual " << st.true_residual << " tol " << tol_ << " seconds "
               << st.seconds << " gen " << H_.Generation() << " build " << H_.Builds()
               << " vcycle_applies fine " << (H_.Counts().fine - fine0) << " coarse "
-              << (H_.Counts().coarse - coarse0) << suffix << std::endl;
+              << (H_.Counts().coarse - coarse0) << suffix
+              << (H_.Upstream() ? (dense_ ? " upstream bottom dense" : " upstream bottom gcr") : "")
+              << std::endl;
   }
 
   GridMGHierarchy &H_;
@@ -226,6 +250,7 @@ class GridMGSchurSolver : public RungSolverBase {
   int cb_;
   std::string name_;
   bool donor_;
+  bool dense_;                    // upstream backend: dense coarsest level (else GCR)
   bool import_if_stale_ = false;  // M3 heatbath mode, ImportIfHierarchyStale()
   long long calls_ = 0;
   long long stale_imports_ = 0;

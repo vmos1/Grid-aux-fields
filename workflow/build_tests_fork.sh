@@ -28,7 +28,10 @@ TESTS=${TESTS:-"test_grid_mg_odd test_fused_clover_force test_cmunu_stencil test
 CXX=$("$GRID_CONFIG" --cxx)
 CXXFLAGS="-I$HB -I$HB/src -I$TREE -I$BUILD/Grid $("$GRID_CONFIG" --cxxflags)"
 LDFLAGS="$("$GRID_CONFIG" --ldflags) -L$BUILD/Grid"
-LIBS=$("$GRID_CONFIG" --libs)
+# -lcusolver: the multigrid headers (src/grid_mg/grid_mg_hierarchy.h, which every multigrid test
+# includes) reach the dense coarsest level, which inverts its big leaves with cuSOLVER's blocked
+# LU (Grid/algorithms/blas/BatchedInverse.h, inverseLU). grid-config --libs has no cuSOLVER.
+LIBS="$("$GRID_CONFIG" --libs) -lcusolver"
 mkdir -p "$OUTDIR" "$INSTALL_BIN"
 
 src_of() {
@@ -40,10 +43,8 @@ src_of() {
 }
 
 # A timing test is linked as the HMC driver is (build_driver_fork.sh): without the HDF5
-# libraries, whose libquadmath makes every printf of the process 1.7x slower. It also
-# takes -lcusolver: the dense coarsest level inverts its big leaves with cuSOLVER's
-# blocked LU (BatchedInverse.h, inverseLU), and grid-config --libs has no cuSOLVER.
-LIBS_NOHDF5="$(printf '%s\n' $LIBS | grep -v -x -e '-lhdf5_cpp' -e '-lhdf5' | tr '\n' ' ') -lcusolver"
+# libraries, whose libquadmath makes every printf of the process 1.7x slower.
+LIBS_NOHDF5=$(printf '%s\n' $LIBS | grep -v -x -e '-lhdf5_cpp' -e '-lhdf5' | tr '\n' ' ')
 timing_test() { [ "$1" = test_mg_upstream_ab ]; }
 
 for t in $TESTS; do

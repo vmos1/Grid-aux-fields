@@ -49,6 +49,10 @@ LIBS=$("$GRID_CONFIG" --libs)
 if [ "${DRIVER_HDF5:-0}" != 1 ]; then
   LIBS=$(printf '%s\n' $LIBS | grep -v -x -e '-lhdf5_cpp' -e '-lhdf5' | tr '\n' ' ')
 fi
+# cuSOLVER: the upstream multigrid backend's dense coarsest level inverts its big leaves with
+# cuSOLVER's blocked LU (Grid/algorithms/blas/BatchedInverse.h, inverseLU); the driver reaches
+# it through src/grid_mg/grid_mg_hierarchy.h. grid-config --libs does not list it.
+LIBS="$LIBS -lcusolver"
 
 SHA=$(git -C "$TREE" rev-parse --short HEAD)
 DIRTY=$(git -C "$TREE" status --porcelain --untracked-files=no | wc -l)
