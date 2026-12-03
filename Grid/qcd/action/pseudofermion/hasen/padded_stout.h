@@ -5,9 +5,10 @@
 // PaddedSmearedConfiguration<Gimpl>: Grid's SmearedConfiguration (Grid/qcd/smearing/
 // GaugeConfiguration.h, upstream) with the stout smearing (fill_smearedSet ->
 // Smear_Stout::smear) and the chain-rule pullback (smeared_force -> AnalyticSmearedForce)
-// rebuilt without Cshift. The driver makes one of these instead of the stock object when
-// HASEN_GRID_PADDED_SMEAR=1 (read once, on iff the value starts with '1'; default off, and then
-// the driver constructs the stock SmearedConfiguration and nothing here runs).
+// rebuilt without Cshift. The driver makes one of these instead of the stock object unless
+// HASEN_GRID_PADDED_SMEAR=0 (read once, default_on_switch.h: unset, empty or 1 = this class, the
+// default since 2026-12-03; 0 = the stock SmearedConfiguration and nothing here runs; any other
+// value exits with an error).
 //
 // What changes, per smearing and per pullback (48^3 on 16 GPUs, Nsight 12-03: 0.43 s per
 // smearing, 0.92-1.07 s per pullback, 240 s per trajectory with ~105 s of it GPU idle):
@@ -54,7 +55,7 @@ NAMESPACE_BEGIN(Grid);
 
 inline bool PaddedSmearEnabled()
 {
-  static const bool on = HasenEnvFlag("HASEN_GRID_PADDED_SMEAR");
+  static const bool on = HasenDefaultOnSwitch("HASEN_GRID_PADDED_SMEAR");  // default on
   return on;
 }
 
@@ -86,7 +87,7 @@ class PaddedStoutKernels {
     for (int mu = 0; mu < Nd; mu++)
       for (int nu = 0; nu < Nd; nu++)
         if (nu != mu) shifts.push_back(HasenPaddedStencil::Shift(mu, +1, nu, -1));
-    S = new HasenPaddedStencil(grid, shifts, "PaddedStout HASEN_GRID_PADDED_SMEAR=1");
+    S = new HasenPaddedStencil(grid, shifts, "PaddedStout HASEN_GRID_PADDED_SMEAR on");
     for (int mu = 0; mu < Nd; mu++)
       for (int nu = 0; nu < Nd; nu++) {
         if (mu == nu) continue;
@@ -256,7 +257,7 @@ class PaddedStoutKernels {
       std::cout << GridLogMessage << "[PaddedStout] smearings=" << n_smear << " pullbacks=" << n_force
                 << " pad_s=" << t_pad << " staple_s=" << t_staple << " extract_s=" << t_extract
                 << " stout_local_s=" << t_stout << " force_local_s=" << t_local << " deriv_s=" << t_deriv
-                << " outer_s=" << t_outer << " (HASEN_GRID_PADDED_SMEAR=1)" << std::endl;
+                << " outer_s=" << t_outer << " (HASEN_GRID_PADDED_SMEAR on)" << std::endl;
     }
   }
 };
@@ -278,7 +279,7 @@ class PaddedSmearedConfiguration : public SmearedConfiguration<Gimpl> {
         if (fast_ && mu != nu && rho_[mu][nu] == 0.0) fast_ = false;  // an orthogonal direction
       }
     if (UGrid->IsBoss())
-      std::cout << GridLogMessage << "HASEN_GRID_PADDED_SMEAR=1: "
+      std::cout << GridLogMessage << "HASEN_GRID_PADDED_SMEAR on (default, =0 runs the stock code): "
                 << (fast_ ? "padded-cell stout smearing and pullback ON"
                           : "the stout smearing is not the supported case (default Smear_Stout, periodic Gimpl,"
                             " no orthogonal direction): stock SmearedConfiguration code used")

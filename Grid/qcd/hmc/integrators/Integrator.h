@@ -33,8 +33,8 @@ directory
 #define INTEGRATOR_INCLUDED
 
 #include <memory>
-// Force-max logging: HasenMaxLocalNorm2 = maxLocalNorm2 unless HASEN_GRID_DEVICE_MAXNORM=1
-// (device-side maximum, bit-identical; fork path beside Lattice_reduction.h).
+// Force-max logging: HasenMaxLocalNorm2 = the device-side maximum, on by default, or upstream
+// maxLocalNorm2 with HASEN_GRID_DEVICE_MAXNORM=0 (bit-identical, a fork path beside Lattice_reduction.h).
 #include <Grid/qcd/action/pseudofermion/hasen/max_local_norm.h>
 
 NAMESPACE_BEGIN(Grid);

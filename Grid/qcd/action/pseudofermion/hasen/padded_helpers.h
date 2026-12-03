@@ -3,7 +3,8 @@
 //
 // Small pieces shared by padded_stout.h (smearing + pullback, HASEN_GRID_PADDED_SMEAR) and
 // fast_import.h (field strength and doubled links of the gauge import, HASEN_GRID_FS_STENCIL,
-// HASEN_GRID_FAST_LINKS). Nothing here runs unless one of those switches is on.
+// HASEN_GRID_FAST_LINKS). Nothing here runs when those switches are 0 (they are on by default,
+// default_on_switch.h).
 //
 //   HasenPeekLorentz / HasenPokeLorentz: PeekIndex<LorentzIndex> / PokeIndex<LorentzIndex>
 //     (Lattice_peekpoke.h) as coalesced kernels. Grid's versions run one GPU thread per SIMD
@@ -23,6 +24,7 @@
 //     results are cut back with PaddedCell::Extract, upstream's pattern (WilsonLoops.h
 //     StaplePaddedAll, HISQSmearing.h).
 #include <Grid/GridCore.h>
+#include <Grid/qcd/action/pseudofermion/hasen/default_on_switch.h>
 #include <cstdlib>
 #include <string>
 #include <vector>

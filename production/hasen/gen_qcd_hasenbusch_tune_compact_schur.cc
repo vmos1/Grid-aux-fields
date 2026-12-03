@@ -62,6 +62,14 @@
 //                  patch-up; same fp64 clean-up CG, same tolerance.  HASEN_GRID_RELIABLE_CG_DELTA
 //                  in (0,1), default 0.01, on |r|^2 (= QUDA's delta 0.1, which acts on |r|).  Unset, empty
 //                  or 0 = MixedPrecisionConjugateGradient, byte-identical; other values exit(1).
+//   HASEN_GRID_PADDED_SMEAR, HASEN_GRID_FS_STENCIL, HASEN_GRID_FAST_LINKS,
+//   HASEN_GRID_FUSED_CLOVER_BUILD, HASEN_GRID_DEVICE_MAXNORM  The force work outside the solves
+//                  (2026_12_03_force_work_plan.md): padded-cell stout smearing and pullback, the
+//                  import's field strength through a padded stencil, the doubled links with cached
+//                  coordinates, the compact clover term in one kernel, the force-max on the device.
+//                  DEFAULT ON (since 2026-12-03): unset, empty or 1 = these paths, bit-identical to
+//                  the original ones; 0 = the original path (upstream Grid's code); other values
+//                  exit(1). Parsing: Grid/qcd/action/pseudofermion/hasen/default_on_switch.h.
 //   N_TRAJ         Number of trajectories (default 5)
 //   MDSTEPS        MD steps per trajectory (default 20)
 //   IMPORT_CFG     Path to starting gauge config (NERSC or Chroma LIME)
@@ -149,8 +157,8 @@ class TwoFlavourSchurCloverActionMP
   void deriv(const GaugeField &U, GaugeField &dSdU) override {
     // Refresh SP operator from the raw gauge field U (per-mu precisionChange).
     typename ImplF::GaugeField UmuF(opF_.GaugeGrid());
-    // Per-direction loop, or one precisionChange with a persistent workspace under
-    // HASEN_GRID_FAST_LINKS=1 (hasen/fast_import.h): the same values.
+    // One precisionChange with a persistent workspace (HASEN_GRID_FAST_LINKS on, the default;
+    // hasen/fast_import.h), or with =0 the per-direction loop: the same values.
     HasenGaugeToSingle(UmuF, U);
     // The fork's import dispatch (hasen/fast_import.h), as for the fp64 operator in Base::deriv:
     // with HASEN_GRID_SHARE_FIELDSTRENGTH / HASEN_GRID_GPU_CLOVER_INV on, the fp32 clover term is
@@ -1931,8 +1939,8 @@ int main(int argc, char **argv) {
   }
 
   // ── Stout smearing ────────────────────────────────────────────────────────
-  // HASEN_GRID_PADDED_SMEAR=1: the same smearing and pullback without Cshift
-  // (hasen/padded_stout.h); unset = the stock SmearedConfiguration.
+  // HASEN_GRID_PADDED_SMEAR on (the default): the same smearing and pullback without Cshift
+  // (hasen/padded_stout.h); =0 = the stock SmearedConfiguration.
   Smear_Stout<PeriodicGimplR> Stout(stout_rho_inv);
   std::unique_ptr<SmearedConfiguration<PeriodicGimplR>> SmearOwn(
       PaddedSmearEnabled()

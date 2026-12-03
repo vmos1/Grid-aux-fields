@@ -27,15 +27,16 @@
 //     exact copy) so that the import never moves the clover fields through the host.
 //
 // Force work plan 12-03 (__docs/2026_12_03_force_work_plan.md, target 2), three more switches,
-// each read once, on iff the value starts with '1', default off = the code above unchanged:
-//   HASEN_GRID_FS_STENCIL=1         the six field-strength fields through a padded stencil
-//                                   (FieldStrengthStencil below), bit-identical (aim).
-//   HASEN_GRID_FAST_LINKS=1         the doubled-link store with cached lattice coordinates and
+// each read once, DEFAULT ON since 2026-12-03 (default_on_switch.h: unset, empty or 1 = the fast
+// path; 0 = the original code above, upstream's calls; any other value exits with an error):
+//   HASEN_GRID_FS_STENCIL           the six field-strength fields through a padded stencil
+//                                   (FieldStrengthStencil below), bit-identical (16^3 gate).
+//   HASEN_GRID_FAST_LINKS           the doubled-link store with cached lattice coordinates and
 //                                   coalesced peeks (FastWilsonImportGauge), the MP actions' fp32
 //                                   gauge copy with a persistent workspace (HasenGaugeToSingle),
 //                                   import_guard.h's skip test with coalesced peeks: exact.
-//   HASEN_GRID_FUSED_CLOVER_BUILD=1 the compact clover term in one kernel, no 12x12 CloverField
-//                                   (FusedCompactCloverBuild), bit-identical (aim).
+//   HASEN_GRID_FUSED_CLOVER_BUILD   the compact clover term in one kernel, no 12x12 CloverField
+//                                   (FusedCompactCloverBuild), bit-identical (16^3 gate).
 //
 // With HASEN_GRID_SHARE_OP_FIELDS=1 as well (Grid/qcd/action/fermion/SharedOperatorFields.h),
 // operators of one precision share the doubled links and the clover off-diagonal halves. The
@@ -112,7 +113,7 @@ template <>
 struct FastImportSupported<CompactWilsonCloverFermion<WilsonImplF, CompactCloverHelpers<WilsonImplF>>>
     : std::true_type {};
 
-// ---- HASEN_GRID_FS_STENCIL=1 (force work plan 12-03, target 2): the six field-strength fields
+// ---- HASEN_GRID_FS_STENCIL, default on (force work plan 12-03, target 2): the six field-strength fields
 // as one PaddedCell exchange of U and one site-local kernel per field, through a 27-point
 // depth-1 GeneralLocalStencil (0, +-d, +a-b for a != b, -a-b for a > b), instead of six
 // WilsonLoops::FieldStrength calls (each 9 PeekIndex, ~11 Cshifts and their MPI barriers).
@@ -129,7 +130,7 @@ struct FastImportSupported<CompactWilsonCloverFermion<WilsonImplF, CompactClover
 // colour matrix (121 MB) transient; persistent the stencil table (27 x 16 B per padded outer
 // site: 87 MB fp64, 43 MB fp32) and Face_exchange's static face buffers for the GaugeField type.
 inline bool FsStencilEnabled() {
-  static const bool on = FastImportEnv("HASEN_GRID_FS_STENCIL");
+  static const bool on = HasenDefaultOnSwitch("HASEN_GRID_FS_STENCIL");  // default on
   return on;
 }
 
@@ -161,8 +162,8 @@ class FieldStrengthStencil {
     for (int a = 0; a < Nd; a++)
       for (int b = 0; b < a; b++) shifts.push_back(HasenPaddedStencil::Shift(a, -1, b, -1));
     const bool dp = sizeof(typename GaugeField::scalar_type) == sizeof(ComplexD);
-    S = new HasenPaddedStencil(grid, shifts, dp ? "FieldStrengthStencil D HASEN_GRID_FS_STENCIL=1"
-                                                : "FieldStrengthStencil F HASEN_GRID_FS_STENCIL=1");
+    S = new HasenPaddedStencil(grid, shifts, dp ? "FieldStrengthStencil D HASEN_GRID_FS_STENCIL on"
+                                                : "FieldStrengthStencil F HASEN_GRID_FS_STENCIL on");
     for (int mu = 0; mu < Nd; mu++)
       for (int nu = 0; nu < mu; nu++) {
         pt[mu][nu][0] = S->Find(HasenPaddedStencil::Shift(-1, 0));
@@ -253,7 +254,7 @@ class FieldStrengthStencil {
       const bool dp = sizeof(typename GaugeField::scalar_type) == sizeof(ComplexD);
       std::cout << GridLogMessage << "[FieldStrengthStencil " << (dp ? "D" : "F") << "] calls=" << calls
                 << " pad_s=" << t_pad << " kernel_s=" << t_kernel << " extract_s=" << t_extract
-                << " (HASEN_GRID_FS_STENCIL=1)" << std::endl;
+                << " (HASEN_GRID_FS_STENCIL on)" << std::endl;
     }
   }
 };
@@ -463,7 +464,7 @@ void FastImportInvertCloverDevice(const typename CompactWilsonCloverTypes<Impl>:
   });
 }
 
-// ---- HASEN_GRID_FAST_LINKS=1 (force work plan 12-03, target 2): the doubled-link store ----
+// ---- HASEN_GRID_FAST_LINKS, default on (force work plan 12-03, target 2): the doubled-link store ----
 // FastWilsonImportGauge(op, U) = op.WilsonFermion<Impl>::ImportGauge(U) (libGrid,
 // WilsonFermionImplementation.h, isotropic case; with WilsonImpl::DoubleStore inlined),
 // statement by statement on the same Lattices, except that
@@ -479,7 +480,7 @@ void FastImportInvertCloverDevice(const typename CompactWilsonCloverTypes<Impl>:
 // workspace on the host every call, PokeIndex); the same double -> float roundings, exact.
 // And import_guard.h's skip test reads the links with the coalesced peek.
 inline bool FastLinksEnabled() {
-  static const bool on = FastImportEnv("HASEN_GRID_FAST_LINKS");
+  static const bool on = HasenDefaultOnSwitch("HASEN_GRID_FAST_LINKS");  // default on
   return on;
 }
 
@@ -570,7 +571,7 @@ inline void HasenGaugeToSingle(GFF &Uf, const GFD &Ud) {
   }
 }
 
-// ---- HASEN_GRID_FUSED_CLOVER_BUILD=1 (force work plan 12-03, target 2: the evictions) ----
+// ---- HASEN_GRID_FUSED_CLOVER_BUILD, default on (force work plan 12-03, target 2: the evictions) ----
 // The compact clover term (op.Diagonal, op.Triangle) straight from the six field-strength
 // fields, in one site-local kernel, instead of the stock sequence
 //   TmpOriginal  = fillCloverYZ(Bx)*csw_r;  += fillCloverXZ(By)*csw_r;  += fillCloverXY(Bz)*csw_r;
@@ -588,7 +589,7 @@ inline void HasenGaugeToSingle(GFF &Uf, const GFD &Ud) {
 // CloverField is allocated (with HASEN_GRID_GPU_CLOVER_INV=1; the host inversion still takes
 // one, never opened on the device).
 inline bool FusedCloverBuildEnabled() {
-  static const bool on = FastImportEnv("HASEN_GRID_FUSED_CLOVER_BUILD");
+  static const bool on = HasenDefaultOnSwitch("HASEN_GRID_FUSED_CLOVER_BUILD");  // default on
   return on;
 }
 
@@ -708,7 +709,7 @@ void FastImportGaugeCompact(CompactWilsonCloverFermion<Impl, CompactCloverHelper
       op.MarkLinksSeen();
       links_reused = true;
     } else {
-      if (FastLinksEnabled()) FastWilsonImportGauge<Impl>(base, U);  // HASEN_GRID_FAST_LINKS=1
+      if (FastLinksEnabled()) FastWilsonImportGauge<Impl>(base, U);  // HASEN_GRID_FAST_LINKS on (default)
       else base.WilsonFermion<Impl>::ImportGauge(U);
       if (opshare) op.LinksTag().epoch = epoch;
     }
@@ -742,7 +743,7 @@ void FastImportGaugeCompact(CompactWilsonCloverFermion<Impl, CompactCloverHelper
   double t2 = usecond();
 
   // Clover term, exactly the stock expressions (csw_r, csw_t already carry the 0.5).
-  // HASEN_GRID_FUSED_CLOVER_BUILD=1: the same values from one kernel, no CloverField (above).
+  // HASEN_GRID_FUSED_CLOVER_BUILD on (default): the same values from one kernel, no CloverField (above).
   // TmpInverse is never opened by CompactCloverHelpers (InstantiateClover and InvertClover
   // ignore it); the fused path makes one only for the host inversion's signature.
   std::unique_ptr<CloverField> TmpInverse;

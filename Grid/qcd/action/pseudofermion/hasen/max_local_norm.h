@@ -8,8 +8,9 @@
 // every force call. Kept beside the upstream function rather than inside it: another branch
 // changes Lattice_reduction.h's reduction buffers.
 //
-// HASEN_GRID_DEVICE_MAXNORM=1 (read once, on iff the value starts with '1'; default off = the
-// upstream maxLocalNorm2, untouched): the same per-site norms (localNorm2, unchanged), then the
+// HASEN_GRID_DEVICE_MAXNORM (read once, default_on_switch.h; DEFAULT ON since 2026-12-03:
+// unset, empty or 1 = this path; 0 = the upstream maxLocalNorm2, untouched; any other value
+// exits with an error): the same per-site norms (localNorm2, unchanged), then the
 // maximum on the device: one kernel takes the maximum over the SIMD lanes of each outer site,
 // 8 bytes per outer site go to the host (1.3 MB for a GaugeField at 48^3 on 16 GPUs, instead
 // of the 10.6 MB norm field), the host takes the maximum of those, and GlobalMax as before.
@@ -18,6 +19,7 @@
 // trajectory). A maximum of the same doubles: bit-identical whenever the norms are finite (a
 // NaN norm is handled as upstream on the first site only; elsewhere the two may differ).
 #include <Grid/GridCore.h>
+#include <Grid/qcd/action/pseudofermion/hasen/default_on_switch.h>
 #include <cstdlib>
 #include <vector>
 
@@ -25,10 +27,7 @@ NAMESPACE_BEGIN(Grid);
 
 inline bool DeviceMaxNormEnabled()
 {
-  static const bool on = [] {
-    const char *e = std::getenv("HASEN_GRID_DEVICE_MAXNORM");
-    return e && e[0] == '1';
-  }();
+  static const bool on = HasenDefaultOnSwitch("HASEN_GRID_DEVICE_MAXNORM");  // default on
   return on;
 }
 
