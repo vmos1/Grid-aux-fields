@@ -24,7 +24,7 @@ commit, then only the include lines listed under "Rewrites" were changed.
 | `src/grid_mg/` (whole directory, incl. its own `PROVENANCE.md`) | `production/hasen/src/grid_mg/` |
 | `src/clover_force/test_fused_clover_force.cc`, `test_cmunu_stencil.cc` | `production/hasen/tests/` |
 | `src/gauge_import/test_fast_import.cc` | `production/hasen/tests/` |
-| `perlmutter/{smoke16,traj48,traj48_batch,forces48,forces16}_puregrid.sh`, `gate16_levels_m9.sh`, `gate16_stiffness_m10.sh`, `run_test_grid_mg.sh`, `build_test_grid_mg.sh`, `build_test_fused_clover.sh` | `production/hasen/perlmutter/` (verbatim; paths still point at the `grid_qcd` workspace, adapted copies live beside the build scripts) |
+| `perlmutter/{smoke16,traj48,traj48_batch,forces48,forces16}_puregrid.sh`, `gate16_levels_m9.sh`, `gate16_stiffness_m10.sh`, `run_test_grid_mg.sh`, `build_test_grid_mg.sh` (deleted 2026-12-03), `build_test_fused_clover.sh` | `production/hasen/perlmutter/` (verbatim; paths still point at the `grid_qcd` workspace, adapted copies live beside the build scripts) |
 | `data_extraction_scripts/compare_smoke_logs.py` | `production/hasen/tools/` |
 
 ## Rewrites (the only edits)

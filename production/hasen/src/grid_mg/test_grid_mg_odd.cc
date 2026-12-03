@@ -1,25 +1,35 @@
-// test_grid_mg_odd.cc  (pure-Grid HMC, M2 acceptance test 1)
+// test_grid_mg_odd.cc  (pure-Grid HMC: standalone test of the multigrid rung solver)
 //
 // Standalone check of the Grid multigrid rung solver (src/grid_mg/) on the checkerboard the HMC
-// uses, before any HMC run. Spec: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md §2 item 8
-// and §4 item 1. Validates patch 04 (parity-agnostic CoarsenOperator) and the port.
+// uses, before any HMC run: GridMGHierarchy (the level-1 near-null vectors, then upstream Grid's
+// multigrid classes for every coarser level, mg_upstream_hierarchy.h) and GridMGSchurSolver,
+// built as the driver builds them. Validates the fork's checkerboard fix to
+// MultiGeneralCoarsenedOperator::CoarsenOperator (without it an Odd build aborts in
+// CBFromExpression) and the solver. Spec of the original: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md
+// §2 item 8 and §4 item 1. Rewritten on branch mg-cleanup (2026-12-03), when the
+// deprecated-class multigrid it used to check was removed: the same property on the multigrid
+// the HMC now runs.
 //
 // For each requested checkerboard it
-//   1. builds a GridMGHierarchy on the fp32 compact-clover operator (stout-smeared gauge field,
-//      exactly as the driver builds and smears it) and times the setup;
-//   2. checks the Galerkin property of level 1 on a random coarse vector,
-//        |P^dag Mpc P v - A_1 v| / |A_1 v|   (expect ~5e-2 at hops 1: the 9-point stencil cannot
-//        hold the 2-hop Mpc exactly, the probe's documented inexactness, 4.7e-2 at 16^3),
-//      with the probe's must-differ control against Mpc^dag Mpc (expect O(1)), and the level-1
-//      stencil apply against the general apply it was copied from (expect ~1e-6, fp32);
-//   3. checks the Galerkin property of level 2 (expect ~1e-6: the level-1 operator is 9-point,
-//      so a 9-point level-2 stencil is exact up to fp32 roundoff);
-//   4. runs one GridMGSchurSolver normal-equation solve on a Gaussian source of that parity at
-//      --tol and grades |Mpc^dag Mpc sol - src| / |src| in fp64.
+//   1. builds a GridMGHierarchy with both solve chains (dense and GCR coarsest level) on the
+//      fp32 compact-clover operator (stout-smeared gauge field, exactly as the driver builds
+//      and smears it) and times the setup;
+//   2. checks the Galerkin property of level 1 on a random coarse vector through the transfer
+//      the solve uses, |A_1 v - P^dag Mpc P v| / |A_1 v| (expect a few 1e-2: the 9-point stencil
+//      cannot hold the 2-hop Mpc exactly), and of level 2 against A_1 + coarse_shift (expect
+//      fp32 rounding: the level-1 operator is 9-point, so a 9-point level 2 is exact);
+//   3. solves the normal equation Mpc^dag Mpc x = src (the rung solver's contract) on a Gaussian
+//      source of that parity at --tol: once with Grid's fp64 ConjugateGradient (the reference
+//      solve), then with GridMGSchurSolver on each coarsest level; grades each multigrid solve
+//      by its true residual |Mpc^dag Mpc x - src| / |src| in fp64 and by its distance to the
+//      reference solution.
 //
 // Thresholds (PASS needs all, on every checkerboard run):
-//   GALERKIN L1 rel < 1e-1 and control > 1e-3; STENCIL L1 rel < 1e-4; GALERKIN L2 rel < 1e-4;
-//   SOLVE true_rel_residual <= 1e-10 with sol.Checkerboard() == cb and no assert.
+//   GALERKIN L1 rel < 1e-1; GALERKIN L2 rel < 1e-4;
+//   SOLVE (dense and gcr): true_rel_residual <= 1e-10, sol.Checkerboard() == cb, no assert, and
+//   |x - x_ref| / |x_ref| < 1e-6. Both solves stop near 1e-11 in the normal residual, so they
+//   agree to about the condition number times that; a solve that converges to something else
+//   (wrong parity, wrong operator, a broken chain) is off by O(1).
 //
 // Usage (inside an allocation, 4 GPUs, one rank per GPU):
 //   test_grid_mg_odd --grid 16.16.16.48 --mpi 1.1.2.2 [--cfg <lime>] [--mass -0.245]
@@ -27,10 +37,11 @@
 //                    [--block2 auto|a.b.c.d] [--stout-rho 0.125] [--stout-nsmear 1]
 // GRID_MG_* variables tune the hierarchy (grid_mg_params.h). --block2 overrides GRID_MG_BLOCK2;
 // `auto` (default) keeps the configured block2 if the geometry admits it and otherwise lowers
-// each dimension to the largest usable value, printing the choice: best2's 2.3.3.3 cannot divide
-// the 16^3 level-1 lattice 4.4.4.12 on any decomposition. ⚠️ --mpi 1.1.1.4 (the M1 smoke's) is
-// unusable for any MG geometry at 16^3: the level-1 local T extent 3 does not divide the fp32
-// SIMD layout 1.2.2.2. Use 1.1.2.2 (block2 auto -> 2.2.1.3) or 1.2.2.1 on 4 GPUs.
+// each dimension to the largest value whose level-2 local extent also divides the fp32 SIMD
+// layout, printing the choice: best2's 2.3.3.3 cannot divide the 16^3 level-1 lattice 4.4.4.12
+// on any decomposition (1.1.2.2 gives 2.2.1.3, the HMC smoke's GRID_MG_BLOCK2). ⚠️ --mpi 1.1.1.4
+// is unusable for any MG geometry at 16^3: the level-1 local T extent 3 does not divide the
+// fp32 SIMD layout 1.2.2.2. Use 1.1.2.2 or 1.2.2.1 on 4 GPUs.
 
 #include <Grid/Grid.h>
 
@@ -238,100 +249,85 @@ int main(int argc, char **argv)
       const std::string cbn = (cb == Odd) ? "odd" : "even";
       bool pass = true;
 
-      GridMGHierarchy H(opF, &GridF, &RBGridF, cb, params, "test_" + cbn);
+      // ---- the hierarchy, with both coarsest levels, on the action operators' fp64 grid ----
+      GridMGHierarchy::ChainOptions chains;
+      chains.dense = true;
+      chains.gcr = true;
+      chains.rbGridD = &RBGrid_;
+      GridMGHierarchy H(opF, &GridF, &RBGridF, cb, params, "test_" + cbn, chains);
       H.SetGauge(Usm);
       H.Build();
       const double setup_s = H.LastSetupSeconds();
 
-      // ---- level-1 Galerkin (fp32), control, and stencil agreement ----
-      typedef GridMGHierarchy::CoarseVector1 CV1;
-      typedef GridMGHierarchy::CoarseVector2 CV2;
-      GridParallelRNG CRNG1(H.Coarse1Grid());
-      CRNG1.SeedFixedIntegers(std::vector<int>({5, 6, 7, 8}));
-      auto galerkin1 = [&](bool herm) {
-        CV1 c_src(H.Coarse1Grid()), c_res(H.Coarse1Grid()), c_proj(H.Coarse1Grid());
-        LatticeFermionF f_prom(&RBGridF), f_mat(&RBGridF);
-        f_prom.Checkerboard() = cb;
-        f_mat.Checkerboard() = cb;
-        random(CRNG1, c_src);
-        H.Level1Subspace().PromoteFromSubspace(c_src, f_prom);
-        GRID_ASSERT(f_prom.Checkerboard() == cb);
-        if (herm)
-          H.FineSchur().HermOp(f_prom, f_mat);
-        else
-          H.FineSchur().Op(f_prom, f_mat);
-        H.Level1Subspace().ProjectToSubspace(c_proj, f_mat);
-        H.Level1Operator().M(c_src, c_res);
-        c_proj = c_proj - c_res;
-        return std::sqrt(norm2(c_proj) / norm2(c_res));
-      };
-      const double g1 = galerkin1(false);
-      const double g1_ctrl = galerkin1(true);
-      double st1 = 0.0;
-      {
-        CV1 c_src(H.Coarse1Grid()), c_gen(H.Coarse1Grid()), c_st(H.Coarse1Grid());
-        random(CRNG1, c_src);
-        H.Level1Operator().M(c_src, c_gen);
-        H.Level1Apply().Op(c_src, c_st);  // A_1 v + coarse_shift v
-        c_st = c_st - params.coarse_shift * c_src;
-        c_st = c_st - c_gen;
-        st1 = std::sqrt(norm2(c_st) / norm2(c_gen));
-      }
-      // ---- level-2 Galerkin (probe lines 1570-1585) ----
-      double g2 = 0.0;
-      {
-        CV1 f_rand(H.Coarse1Grid()), f_prom(H.Coarse1Grid()), f_mat(H.Coarse1Grid());
-        CV2 c_src(H.Coarse2Grid()), c_res(H.Coarse2Grid()), c_proj(H.Coarse2Grid());
-        random(CRNG1, f_rand);
-        H.Level2Subspace().ProjectToSubspace(c_src, f_rand);
-        H.Level2Subspace().PromoteFromSubspace(c_src, f_prom);
-        H.Level1Apply().Op(f_prom, f_mat);
-        H.Level2Subspace().ProjectToSubspace(c_proj, f_mat);
-        H.Level2Operator().M(c_src, c_res);
-        c_proj = c_proj - c_res;
-        g2 = std::sqrt(norm2(c_proj) / norm2(c_res));
-      }
-      const bool g1_ok = (g1 < 1.0e-1) && (g1_ctrl > 1.0e-3);
-      const bool st1_ok = (st1 < 1.0e-4);
+      // ---- Galerkin defects of both coarse levels, through the solve's own transfers ----
+      const double g1 = H.Levels().CertifyLevel1();
+      const double g2 = H.Levels().CertifyLevel2();
+      const bool g1_ok = (g1 < 1.0e-1);
       const bool g2_ok = (g2 < 1.0e-4);
-      pass = pass && g1_ok && st1_ok && g2_ok;
+      pass = pass && g1_ok && g2_ok;
       if (boss) {
-        std::cout << "GALERKIN L1 cb=" << cbn << " rel=" << g1 << " control_MdagM=" << g1_ctrl
-                  << (g1_ok ? " ok" : " BAD") << std::endl;
-        std::cout << "STENCIL L1 cb=" << cbn << " rel=" << st1 << (st1_ok ? " ok" : " BAD")
+        std::cout << "GALERKIN L1 cb=" << cbn << " rel=" << g1 << (g1_ok ? " ok" : " BAD")
                   << std::endl;
         std::cout << "GALERKIN L2 cb=" << cbn << " rel=" << g2 << (g2_ok ? " ok" : " BAD")
                   << std::endl;
       }
 
-      // ---- one normal-equation solve through the rung solver ----
-      GridMGSchurSolver S(H, tol, cb, "test_" + cbn, /*donor=*/true);
-      S.SetGauge(Usm);  // what the action wrapper does before each solve
+      // ---- the source, and the reference solve: fp64 CG on Mpc^dag Mpc ----
       GridParallelRNG RNG4(&Grid_);
       RNG4.SeedFixedIntegers(std::vector<int>({11, 22, 33, 44}));
       LatticeFermionD full(&Grid_);
       gaussian(RNG4, full);
-      LatticeFermionD src(&RBGrid_), sol(&RBGrid_), res(&RBGrid_);
+      LatticeFermionD src(&RBGrid_), ref(&RBGrid_), res(&RBGrid_);
       pickCheckerboard(cb, src, full);
-      sol = Zero();
-      sol.Checkerboard() = cb;
-      const double ts = usecond();
-      S(Mpc, src, sol);
-      const double solve_s = (usecond() - ts) / 1.0e6;
-      const bool cb_ok = (sol.Checkerboard() == cb);
-      Mpc.HermOp(sol, res);
-      res = res - src;
-      const double rel = std::sqrt(norm2(res) / norm2(src));
-      const bool solve_ok = cb_ok && (rel <= 1.0e-10);
-      pass = pass && solve_ok;
-      if (boss) {
-        std::cout << "SOLVE cb=" << cbn << " iters1=" << S.Last(1).iterations
-                  << " iters2=" << S.Last(2).iterations << " true_rel_residual=" << rel
-                  << " setup_s=" << setup_s << " solve_s=" << solve_s
-                  << " mpc_residuals=" << S.Last(1).true_residual << "," << S.Last(2).true_residual
-                  << " sol_cb=" << sol.Checkerboard() << (solve_ok ? " ok" : " BAD") << std::endl;
-        std::cout << "CHECKERBOARD " << cbn << (pass ? " PASS" : " FAIL") << std::endl;
+      ref = Zero();
+      ref.Checkerboard() = cb;
+      res.Checkerboard() = cb;
+      double ref_s = 0.0, ref_rel = 0.0;
+      int ref_iters = 0;
+      {
+        ConjugateGradient<LatticeFermionD> CG(tol, 100000);
+        const double t0 = usecond();
+        CG(Mpc, src, ref);
+        ref_s = (usecond() - t0) / 1.0e6;
+        ref_iters = CG.IterationsToComplete;
+        Mpc.HermOp(ref, res);
+        res = res - src;
+        ref_rel = std::sqrt(norm2(res) / norm2(src));
       }
+      const double ref_norm2 = norm2(ref);
+      if (boss)
+        std::cout << "REFERENCE cb=" << cbn << " CG iters=" << ref_iters
+                  << " true_rel_residual=" << ref_rel << " solve_s=" << ref_s << std::endl;
+
+      // ---- one normal-equation solve per coarsest level through the rung solver ----
+      for (const bool dense : {true, false}) {
+        const std::string bn = dense ? "dense" : "gcr";
+        GridMGSchurSolver S(H, tol, cb, "test_" + cbn + "_" + bn, /*donor=*/dense, dense);
+        S.SetGauge(Usm);  // what the action wrapper does before each solve (the donor imports)
+        LatticeFermionD sol(&RBGrid_), diff(&RBGrid_);
+        sol = Zero();
+        sol.Checkerboard() = cb;
+        const double ts = usecond();
+        S(Mpc, src, sol);
+        const double solve_s = (usecond() - ts) / 1.0e6;
+        const bool cb_ok = (sol.Checkerboard() == cb);
+        Mpc.HermOp(sol, res);
+        res = res - src;
+        const double rel = std::sqrt(norm2(res) / norm2(src));
+        diff = sol - ref;
+        const double dist = std::sqrt(norm2(diff) / ref_norm2);
+        const bool solve_ok = cb_ok && (rel <= 1.0e-10) && (dist < 1.0e-6);
+        pass = pass && solve_ok;
+        if (boss)
+          std::cout << "SOLVE cb=" << cbn << " bottom=" << bn << " iters1=" << S.Last(1).iterations
+                    << " iters2=" << S.Last(2).iterations << " true_rel_residual=" << rel
+                    << " rel_dist_to_reference=" << dist << " setup_s=" << setup_s
+                    << " solve_s=" << solve_s << " mpc_residuals=" << S.Last(1).true_residual
+                    << "," << S.Last(2).true_residual << " builds=" << H.Builds()
+                    << " sol_cb=" << sol.Checkerboard() << (solve_ok ? " ok" : " BAD")
+                    << std::endl;
+      }
+      if (boss) std::cout << "CHECKERBOARD " << cbn << (pass ? " PASS" : " FAIL") << std::endl;
       all_pass = all_pass && pass;
     }
     if (boss) std::cout << "TEST RESULT: " << (all_pass ? "PASS" : "FAIL") << std::endl;

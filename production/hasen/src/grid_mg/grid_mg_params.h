@@ -1,8 +1,13 @@
 // grid_mg_params.h  (pure-Grid HMC, M2/M3: the gq-mg multigrid as a rung solver)
 //
-// Every tunable of the Grid multigrid rung solver, with the GMG3 recipe of the gq-mg campaign
-// as the defaults, mapped from the probe's command-line knobs (probe_grid_mg_schur_clover.cc)
-// as named in each comment. Spec: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md §2 item 3.
+// Every tunable of the Grid multigrid rung solver (GridMGHierarchy and the upstream-class
+// levels it builds, mg_upstream_hierarchy.h), with the GMG3 recipe of the gq-mg campaign as
+// the defaults, mapped from the probe's command-line knobs (probe_grid_mg_schur_clover.cc) as
+// named in each comment. Spec: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md §2 item 3.
+//
+// Removed with the deprecated-class multigrid (branch mg-cleanup, 2026-12-03), which alone read
+// them: GRID_MG_PROJECT_MODE, GRID_MG_PERSISTENT_TEMPS, GRID_MG_PERSISTENT_PRECCHANGE. They are
+// unknown variables now, so setting one aborts like any other unknown GRID_MG_* name.
 //
 // GMG3 (the gq-mg campaign's adopted recipe, M3 default since 2026-09-30) = `best2`
 // (runs/2026_9_29_mg_final_bench_c3/c3_final_bench.sh, `grid=(...)` block;
@@ -51,9 +56,8 @@ struct GridMGParams {
   // ---- compile-time (documented here, not settable) ----
   static constexpr int nbasis = kNbasis;    // level-1 null vectors (48 coarse dof)
   static constexpr int nbasis2 = kNbasis2;  // level-2 null vectors
-  // Coarse stencil range at BOTH levels. ProbeMG::StencilCoarseApply supports hops 1 only
-  // (Grid's old Geometry has no corner points); best2 runs STENCIL_HOPS=1.
-  static constexpr int stencil_hops = 1;
+  // Both coarse operators are nearest-neighbour (NearestStencilGeometry4D, 9 points), as best2's
+  // STENCIL_HOPS=1.
 
   // ---- aggregation blocks (physical sites; block[0] must be even on the red-black grid) ----
   Coordinate block;   // GRID_MG_BLOCK   default 4.4.4.4 (probe BLOCK)
@@ -72,7 +76,7 @@ struct GridMGParams {
   int l2_subspace_nstep = 10;      // GRID_MG_L2_SUBSPACE_NSTEP    (probe hard-codes 10)
   int l2_subspace_maxiter = 10;    // GRID_MG_L2_SUBSPACE_MAXITER  (L2_SUBSPACE_MAXITER=10)
 
-  // ---- fine smoother: FlexibleGCR on Mpc + smoother_shift ----
+  // ---- fine post-smoother: PGCR on Mpc + smoother_shift ----
   RealD smoother_shift = 0.01;  // GRID_MG_SMOOTHER_SHIFT    (probe hard-codes 0.01)
   RealD smoother_tol = 0.1;     // GRID_MG_SMOOTHER_TOL      (SMOOTHER_TOL)
   int smoother_maxiter = 1;     // GRID_MG_SMOOTHER_MAXITER  (SMOOTHER_MAXITER)
@@ -80,14 +84,15 @@ struct GridMGParams {
   // GMG3: 4 fine post-smoother steps (best2 ran 8; the only GMG3 change, see the file header).
   int smoother_nstep = 4;       // GRID_MG_SMOOTHER_NSTEP    (SMOOTHER_NSTEP; best2 = 8)
 
-  // ---- level 1: stencil apply of the coarse Mpc + coarse_shift, FlexibleGCR solve ----
+  // ---- level 1: PGCR solve on the coarse Mpc + coarse_shift ----
   RealD coarse_shift = 0.001;  // GRID_MG_COARSE_SHIFT    (probe hard-codes 0.001)
   RealD coarse_tol = 0.2;      // GRID_MG_COARSE_TOL      (COARSE_TOL)
   int coarse_maxiter = 1;      // GRID_MG_COARSE_MAXITER  (COARSE_MAXITER)
   int coarse_mmax = 12;        // GRID_MG_COARSE_MMAX     (COARSE_MMAX)
   int coarse_nstep = 12;       // GRID_MG_COARSE_NSTEP    (COARSE_NSTEP)
 
-  // ---- level 2 (preconditions the level-1 solve with a V-cycle) ----
+  // ---- level 2 (preconditions the level-1 solve with a V-cycle); coarse2_tol..nstep are the
+  //      GCR coarsest level's (the dense coarsest level is an exact solve) ----
   RealD coarse2_shift = 0.001;   // GRID_MG_COARSE2_SHIFT          (probe hard-codes 0.001)
   RealD l1_smoother_tol = 0.1;   // GRID_MG_L1_SMOOTHER_TOL        (L2_SMOOTHER_TOL)
   int l1_smoother_maxiter = 1;   // GRID_MG_L1_SMOOTHER_MAXITER    (probe hard-codes 1)
@@ -98,15 +103,10 @@ struct GridMGParams {
   int coarse2_mmax = 4;          // GRID_MG_COARSE2_MMAX           (L2_COARSE_MMAX)
   int coarse2_nstep = 4;         // GRID_MG_COARSE2_NSTEP          (L2_COARSE_NSTEP)
 
-  // ---- outer: fp64 FlexibleGCR on the action's own linop; tol comes from the action ----
+  // ---- outer: fp64 MrhsPGCRNonHermitian on the action's own linop; tol from the action ----
   int outer_maxiter = 1000;  // GRID_MG_OUTER_MAXITER  restart cycles (probe MAXITER)
   int outer_mmax = 6;        // GRID_MG_OUTER_MMAX     (OUTER_MMAX)
   int outer_nstep = 6;       // GRID_MG_OUTER_NSTEP    (OUTER_NSTEP)
-
-  // ---- implementation switches (best2 = FAST_MG=1 FAST_PROJECT=2 PERSISTENT_PRECCHANGE=1) ----
-  int project_mode = 2;              // GRID_MG_PROJECT_MODE  0 stock, 1 blockProjectFast, 2 fused
-  bool persistent_temps = true;      // GRID_MG_PERSISTENT_TEMPS       V-cycle temporaries kept
-  bool persistent_precchange = true; // GRID_MG_PERSISTENT_PRECCHANGE  fp64<->fp32 maps kept
 
   // ---- rebuild cadence (the hybrid's two tiers) ----
   // Soft: an Mpc solve needing >= threshold_count outer iterations marks a rebuild pending,
@@ -156,8 +156,8 @@ struct GridMGParams {
   std::string Values() const
   {
     std::ostringstream os;
-    os << "nbasis " << nbasis << " (x2 = " << 2 * nbasis << ") nbasis2 " << nbasis2 << " hops "
-       << stencil_hops << " block " << CoordinateString(block) << " block2 "
+    os << "nbasis " << nbasis << " (x2 = " << 2 * nbasis << ") nbasis2 " << nbasis2
+       << " block " << CoordinateString(block) << " block2 "
        << CoordinateString(block2) << " | subspace tol/rounds/mmax/nstep/maxiter " << subspace_tol
        << "/" << subspace_rounds << "/" << subspace_mmax << "/" << subspace_nstep << "/"
        << subspace_maxiter << " l2 " << l2_subspace_tol << "/" << l2_subspace_rounds << "/"
@@ -171,10 +171,8 @@ struct GridMGParams {
        << " | coarse2 shift/tol/maxiter/mmax/nstep " << coarse2_shift << "/" << coarse2_tol << "/"
        << coarse2_maxiter << "/" << coarse2_mmax << "/" << coarse2_nstep
        << " | outer maxiter/mmax/nstep " << outer_maxiter << "/" << outer_mmax << "/"
-       << outer_nstep << " | project_mode " << project_mode << " persistent_temps "
-       << persistent_temps << " persistent_precchange " << persistent_precchange
-       << " | threshold_count " << threshold_count << " rsd_tol_factor " << rsd_tol_factor
-       << " seed " << seed << " verbose " << verbose;
+       << outer_nstep << " | threshold_count " << threshold_count << " rsd_tol_factor "
+       << rsd_tol_factor << " seed " << seed << " verbose " << verbose;
     return os.str();
   }
 
@@ -207,12 +205,15 @@ struct GridMGParams {
       if (errno != 0 || end == v || *end != '\0') fail(name, v, "is not an integer");
       dst = (int)x;
     };
+    // No 0/1 knob at the moment (the last two went with the deprecated backend); kept for the
+    // next one, as the refresh-mode switches of branch mg-refresh-modes.
     auto get_bool = [&](const char *name, bool &dst) {
       int x = dst ? 1 : 0;
       get_int(name, x);
       if (x != 0 && x != 1) fail(name, std::getenv(name), "must be 0 or 1");
       dst = (x != 0);
     };
+    (void)get_bool;
     auto get_block = [&](const char *name, Coordinate &dst) {
       const char *v = std::getenv(name);
       if (!v || !*v) return;
@@ -247,7 +248,6 @@ struct GridMGParams {
         "GRID_MG_COARSE2_TOL", "GRID_MG_COARSE2_MAXITER", "GRID_MG_COARSE2_MMAX",
         "GRID_MG_COARSE2_NSTEP",
         "GRID_MG_OUTER_MAXITER", "GRID_MG_OUTER_MMAX", "GRID_MG_OUTER_NSTEP",
-        "GRID_MG_PROJECT_MODE", "GRID_MG_PERSISTENT_TEMPS", "GRID_MG_PERSISTENT_PRECCHANGE",
         "GRID_MG_THRESHOLD_COUNT", "GRID_MG_RSD_TOL_FACTOR", "GRID_MG_SEED", "GRID_MG_VERBOSE"};
     for (char **e = environ; e && *e; ++e) {
       if (std::strncmp(*e, "GRID_MG_", 8) != 0) continue;
@@ -292,9 +292,6 @@ struct GridMGParams {
     get_int("GRID_MG_OUTER_MAXITER", p.outer_maxiter);
     get_int("GRID_MG_OUTER_MMAX", p.outer_mmax);
     get_int("GRID_MG_OUTER_NSTEP", p.outer_nstep);
-    get_int("GRID_MG_PROJECT_MODE", p.project_mode);
-    get_bool("GRID_MG_PERSISTENT_TEMPS", p.persistent_temps);
-    get_bool("GRID_MG_PERSISTENT_PRECCHANGE", p.persistent_precchange);
     get_int("GRID_MG_THRESHOLD_COUNT", p.threshold_count);
     get_real("GRID_MG_RSD_TOL_FACTOR", p.rsd_tol_factor);
     get_int("GRID_MG_SEED", p.seed);
@@ -328,8 +325,6 @@ struct GridMGParams {
     positive("GRID_MG_OUTER_MMAX", p.outer_mmax);
     positive("GRID_MG_OUTER_NSTEP", p.outer_nstep);
     positive("GRID_MG_THRESHOLD_COUNT", p.threshold_count);
-    if (p.project_mode < 0 || p.project_mode > 2)
-      fail("GRID_MG_PROJECT_MODE", std::to_string(p.project_mode).c_str(), "must be 0, 1 or 2");
     if (!(p.rsd_tol_factor >= 1.0))
       fail("GRID_MG_RSD_TOL_FACTOR", std::to_string(p.rsd_tol_factor).c_str(), "must be >= 1");
     if (p.block[0] % 2 != 0)

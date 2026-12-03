@@ -159,6 +159,33 @@ All new code; nothing copied. Every addition is env-gated in the driver: with
   CG deriv / S solvers (separate objects, the base's tolerances) and syncs only a
   `RungSolverBase` heatbath's gauge in `refresh`.
 
+## One multigrid: upstream Grid's classes (branch mg-cleanup)
+Updated on 2026-12-03 12:13 CST · perlmutter
+
+Since 2026-12-03 the coarse levels are built only from upstream Grid's current multigrid
+classes (`mg_upstream_hierarchy.h`, branch `mg-upstream-port`); the multigrid built on Grid's
+deprecated classes (`DeprecatedGeneralCoarsenedMatrix`, the probe's `StencilCoarseApply`,
+`MGPreconditioner`, `FlexibleGCR` chain), which the sections above describe, was removed. It
+stays reachable at the fork's tag on commit `8b076175`.
+
+- `grid_mg_hierarchy.h`: keeps the gauge import, generations, fingerprints, rebuild tiers and
+  the level-1 near-null vectors; everything coarser is `UpstreamMGHierarchy`.
+- `grid_mg_schur_solver.h`: each Mpc solve is `UpstreamMGHierarchy::OuterSolve`
+  (`MrhsPGCRNonHermitian`) on the dense or GCR coarsest level's chain.
+- `mg_solvers.h`: only `OpCounts`, `CountingLinearOperator`, `FlexibleGCR` (without its
+  diagnostic timers) and `create_subspace_gcr` (unchanged) remain.
+- `mg_components.h`: deleted (only the removed backend used it; in git history up to `203d60df`).
+- `grid_mg_params.h`: `GRID_MG_PROJECT_MODE`, `GRID_MG_PERSISTENT_TEMPS` and
+  `GRID_MG_PERSISTENT_PRECCHANGE` removed (unknown names now abort).
+- `test_grid_mg_odd.cc`: rewritten for the upstream classes (Galerkin defects of both levels,
+  normal-equation solves on both coarsest levels against a CG reference). Implementation
+  choices 4, 5 and 10 above, and the stencil and control cuts of 12, describe removed code.
+- `test_mg_upstream_ab.cc`: deleted and retired from `workflow/build_tests_fork.sh` (it compared
+  the removed backend with the upstream one; in git history up to `203d60df`, last binary in
+  `runs/2026_12_2_mg_upstream_hmc/bin/` of the `grid_qcd` workspace).
+- `perlmutter/build_test_grid_mg.sh`: deleted (superseded by `workflow/build_tests_fork.sh`); the
+  build trap below is history.
+
 ## Build trap found while building
 Updated on 2026-09-29 19:00 CDT · perlmutter
 

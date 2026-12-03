@@ -1,10 +1,12 @@
-// mg_upstream_hierarchy.h  (grid-perf-profile, branch mg-upstream-port)
+// mg_upstream_hierarchy.h  (grid-perf-profile; the HMC's multigrid since branch mg-cleanup)
 //
-// UpstreamMGHierarchy: the same three-level fp32 multigrid as GridMGHierarchy (GMG3 recipe,
-// grid_mg_params.h), assembled from upstream Grid's CURRENT multigrid classes instead of the
-// deprecated ones. Used by the side-by-side solve test (test_mg_upstream_ab.cc) and, in the
-// HMC, as GridMGHierarchy's upstream backend (HASEN_GRID_MG_UPSTREAM=1): GridMGHierarchy makes
-// the level-1 near-null vectors and calls Build(); the rung solvers call OuterSolve(). Start:
+// UpstreamMGHierarchy: the three-level fp32 multigrid of the HMC's light-quark rungs (GMG3
+// recipe, grid_mg_params.h), every level below the fine one assembled from upstream Grid's
+// CURRENT multigrid classes. In the HMC it is GridMGHierarchy's coarse levels: GridMGHierarchy
+// makes the level-1 near-null vectors and calls Build(); the rung solvers call OuterSolve().
+// It replaced a multigrid on Grid's deprecated classes (DeprecatedGeneralCoarsenedMatrix with
+// the probe's FlexibleGCR / MGPreconditioner chain), removed on branch mg-cleanup (2026-12-03)
+// and reachable at the fork's tag on commit 8b076175. Port record:
 // __docs/2026_11_25_handoff_mg_port_to_upstream_classes.md.
 //
 // Upstream's ready-made chain (PVdagMMultiGridCoarsening / PVdagMMultiGridSolver,
@@ -12,34 +14,27 @@
 // operator, so it cannot take our 4D Wilson-clover Schur operator on the Odd checkerboard. This
 // file composes the classes underneath it, the way that chain does, for our operator:
 //
-//   piece                     ours (GridMGHierarchy)                    here (upstream classes)
-//   coarse operators L1, L2   DeprecatedGeneralCoarsenedMatrix,         MultiGeneralCoarsenedOperator
-//                             applied by ProbeMG::StencilCoarseApply    (unvectorised coarse space,
-//                             (vectorised fp32 coarse grids)            batched-GEMM apply on a D+1 grid)
-//   transfer L1, L2           Aggregation + ProbeMG::blockProjectFused  MultiRHSBlockProject
-//   V-cycles                  ProbeMG::MGPreconditioner                 MrhsTwoLevelMG,
-//                                                                       MrhsCoarseThreeLevelPrec
-//   Krylov (smoothers, coarse ProbeMG::FlexibleGCR                      PrecGeneralisedConjugateResidual-
-//   solves, outer)                                                      NonHermitian, MrhsPGCRNonHermitian
-//   fp64/fp32 seam            ProbeMG::PrecisionChangeAdaptor           MrhsMixedPrecPreconditioner
-//   coarsest level            1 GCR pass (tol 0.2) on A2 + 0.001        Bottom::Dense: DenseCoarseMatrix
-//                                                                       (exact inverse of A2), or
-//                                                                       Bottom::GCR: ours, on upstream's PGCR
+//   piece                                 upstream class
+//   coarse operators L1, L2               MultiGeneralCoarsenedOperator (unvectorised coarse
+//                                         space, batched-GEMM apply on a D+1 grid)
+//   transfers L1, L2                      MultiRHSBlockProject
+//   V-cycles                              MrhsTwoLevelMG, MrhsCoarseThreeLevelPrec
+//   Krylov (smoothers, coarse solves)     PrecGeneralisedConjugateResidualNonHermitian
+//   outer Krylov (OuterSolve)             MrhsPGCRNonHermitian
+//   fp64/fp32 seam                        MrhsMixedPrecPreconditioner
+//   coarsest level                        Bottom::Dense: DenseCoarseMatrix (exact inverse of A2)
+//                                         Bottom::GCR: one PGCR pass (coarse2_tol) on A2 + shift
 //
 // Every numerical setting is GridMGParams' (blocks, basis sizes, shifts, smoother and coarse
-// steps and tolerances, outer restart length), so the two hierarchies differ in code only,
-// except for three things the classes decide:
-//   * the coarsening's probe momenta (MultiGeneralCoarsenedOperator::CoarsenMomenta, K ~ L/3):
-//     the 9-point level-1 stencil does not hold the 2-hop Schur operator exactly, so the
-//     truncated coarse operator depends on the momenta (Galerkin defect, see CertifyLevel1);
-//   * the coarsest level when Bottom::Dense is chosen;
-//   * the level-2 near-null vectors are drawn from an RNG on a different grid layout, so they
-//     are statistically, not bitwise, equivalent to ours.
+// steps and tolerances, outer restart length). The coarsening's probe momenta are the class's
+// (MultiGeneralCoarsenedOperator::CoarsenMomenta, K ~ L/3): the 9-point level-1 stencil does not
+// hold the 2-hop Schur operator exactly, so the truncated coarse operator depends on them
+// (Galerkin defect, see CertifyLevel1).
 //
-// The level-1 near-null vectors are an INPUT to Build(): the side-by-side test hands both
-// hierarchies the same vectors, so it compares the solve machinery alone. (Upstream's own
-// generator, Aggregation::CreateSubspaceGCR, draws its noise on the Even checkerboard whatever
-// the aggregation's parity, so it cannot be used on the Odd operator as it stands.)
+// The level-1 near-null vectors are an INPUT to Build() (GridMGHierarchy makes them with
+// ProbeMG::create_subspace_gcr): upstream's own generator, Aggregation::CreateSubspaceGCR, draws
+// its noise on the Even checkerboard whatever the aggregation's parity, so it cannot be used on
+// the Odd operator as it stands.
 //
 // Lifetimes: grids are created in the constructor and outlive every level object; the coarse
 // operators hold their D+1 grid by pointer (SetGrid) and must let go before it dies, which
@@ -304,7 +299,7 @@ class UpstreamMGHierarchy {
   // ---- diagnostics -------------------------------------------------------------------------
   // Level-1 Galerkin defect ||A1 x - P^dag Mpc P x|| / ||A1 x|| on a random coarse vector,
   // through the transfer the solve uses. At hops 1 the 9-point stencil cannot hold the 2-hop
-  // Mpc, so this is ~5e-2 (ours at 16^3: 4.7e-2), not rounding.
+  // Mpc, so this is of order 5e-2, not rounding.
   RealD CertifyLevel1()
   {
     GRID_ASSERT(built_);
@@ -386,30 +381,29 @@ class UpstreamMGHierarchy {
   void MakeChain(Chain &c, LinearFunction<CoarseVector2> &bottom)
   {
     const GridMGParams &p = params_;
-    // Level-1 post-smoother inside the level-2 cycle (ours: l1Smoother_). The level-1 operator
-    // A1 + coarse_shift is the tallied counted1_ throughout the chain, as ours (counted1_).
+    // Level-1 post-smoother inside the level-2 cycle. The level-1 operator A1 + coarse_shift is
+    // the tallied counted1_ throughout the chain.
     c.l1Smoother.reset(new PGCR1(p.l1_smoother_tol, p.l1_smoother_maxiter, *counted1_, trivial1_,
                                  p.l1_smoother_mmax, p.l1_smoother_nstep));
     c.l1Smoother->Level(4);
     c.l1Smoother->Name("Csmoother");
     c.l1Smoother->SetZeroGuess(1);
-    // Level-2 cycle preconditioning the level-1 solve (ours: precon2_). Residuals on
-    // A1 + coarse_shift, as ours.
+    // Level-2 cycle preconditioning the level-1 solve. Residuals on A1 + coarse_shift.
     c.vcycle1.reset(new VCycle1(*counted1_, *c.l1Smoother, *P2_, bottom, Coarse1_.get(),
                                 Coarse2_.get(), C2One_.get(), 1));
-    // Level-1 solve (ours: coarse1Solver_).
+    // Level-1 solve.
     c.coarse1Solver.reset(new PGCR1(p.coarse_tol, p.coarse_maxiter, *counted1_, *c.vcycle1,
                                     p.coarse_mmax, p.coarse_nstep));
     c.coarse1Solver->Level(3);
     c.coarse1Solver->Name("Couter");
     c.coarse1Solver->SetZeroGuess(1);
-    // Fine post-smoother on Mpc + smoother_shift (ours: smootherF_).
+    // Fine post-smoother on Mpc + smoother_shift.
     c.smootherF.reset(new PGCRF(p.smoother_tol, p.smoother_maxiter, *shiftedSchurF_, trivialF_,
                                 p.smoother_mmax, p.smoother_nstep));
     c.smootherF->Level(2);
     c.smootherF->Name("Fsmoother");
     c.smootherF->SetZeroGuess(1);
-    // Fine V-cycle (ours: preconF_): residuals on the unshifted Mpc, as ours (tallied).
+    // Fine V-cycle: residuals on the unshifted Mpc (tallied).
     c.vcycleF.reset(new VCycleF(countedSchurF_, *c.smootherF, *P1_, *c.coarse1Solver,
                                 Coarse1_.get(), C1One_.get()));
     c.seam.reset(new Seam(*c.vcycleF, RBGridD_, RBGridF_, 1));
@@ -489,12 +483,13 @@ class UpstreamMGHierarchy {
   BuildTimes times_;
 };
 
-// The standalone test's form of the rung solver contract of GridMGSchurSolver:
+// A standalone form of the rung solver contract of GridMGSchurSolver, written for the side-by-side
+// test test_mg_upstream_ab.cc (removed on branch mg-cleanup, in git history up to 203d60df; the
+// HMC and test_grid_mg_odd use GridMGSchurSolver itself):
 //   sol = (Mpc^dag Mpc)^-1 src  as  y = g5 Mpc^-1 (g5 src),  sol = Mpc^-1 y,
-// each Mpc solve UpstreamMGHierarchy::OuterSolve (the same call the HMC's GridMGSchurSolver
-// makes with HASEN_GRID_MG_UPSTREAM=1), then one true-residual check (the same single extra Op
-// as ours). MrhsPGCRNonHermitian also applies the operator once at convergence for its own log
-// line: one fine fp64 Op per Mpc solve more than ours.
+// each Mpc solve UpstreamMGHierarchy::OuterSolve (the call GridMGSchurSolver makes), then one
+// true-residual check. MrhsPGCRNonHermitian also applies the operator once at convergence for
+// its own log line.
 class UpstreamMGSchurSolver {
  public:
   struct SolveStats {

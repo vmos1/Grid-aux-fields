@@ -37,15 +37,16 @@
 //                  (phi = Mpc^dag eta), so it has no QUDA variant.
 //   HASEN_GRID_MG_RUNGS  Comma-separated ratio-rung indices (the k of "PF<k>")
 //                  whose deriv/action solves run through the pure-Grid multigrid
-//                  (src/grid_mg/, tunables GRID_MG_*); the lowest listed rung
-//                  donates the one shared hierarchy.  Unset = Grid CG as before.
+//                  (src/grid_mg/: upstream Grid's multigrid classes, tunables GRID_MG_*);
+//                  the lowest listed rung donates the one shared hierarchy.  Unset = Grid CG.
 //   HASEN_GRID_MG_HEATBATH_RUNGS  Ratio rungs (each also in HASEN_GRID_MG_RUNGS) whose
 //                  heatbath solve (mass ladder[k+1]) runs through the same hierarchy.
-//   HASEN_GRID_MG_UPSTREAM  1 = that hierarchy is built from upstream Grid's current
-//                  multigrid classes (src/grid_mg/mg_upstream_hierarchy.h); 0/unset = ours.
-//   HASEN_GRID_MG_DENSE_RUNGS, HASEN_GRID_MG_DENSE_HEATBATH_RUNGS  With UPSTREAM=1: the
-//                  Grid-MG rungs (resp. heatbaths) preconditioned with the exact dense
-//                  coarsest-level solve; the others use the GCR coarsest level.
+//   HASEN_GRID_MG_DENSE_RUNGS, HASEN_GRID_MG_DENSE_HEATBATH_RUNGS  The Grid-MG rungs (resp.
+//                  heatbaths) preconditioned with the exact dense coarsest-level solve; the
+//                  others use the GCR coarsest level.  Unset = rungs 0,1 (heatbath: rung 0)
+//                  where they use the multigrid; set EMPTY = none (GCR everywhere).
+//   HASEN_GRID_MG_UPSTREAM  Retired with the second multigrid backend (2026-12-03): 1 is
+//                  accepted and does nothing, 0 exits.
 //   HASEN_GRID_MIXED_CG_RUNGS  Ratio rungs (none in HASEN_GRID_MG_RUNGS) whose deriv and
 //                  action solves run Grid mixed-precision CG (one solver, cg_tol_drv).
 //   HASEN_GRID_MIXED_CG_HEATBATH_RUNGS  Ratio rungs (none in HASEN_GRID_MG_HEATBATH_RUNGS)
@@ -792,60 +793,58 @@ int main(int argc, char **argv) {
     }
     return out;
   };
-  // ── HASEN_GRID_MG_UPSTREAM, _DENSE_RUNGS, _DENSE_HEATBATH_RUNGS (branch mg-upstream-port) ──
-  // HASEN_GRID_MG_UPSTREAM=1 -- the Grid-MG hierarchy builds upstream Grid's current multigrid
-  //   classes (src/grid_mg/mg_upstream_hierarchy.h) from its level-1 near-null vectors instead
-  //   of our coarse levels, and the Grid-MG rung solvers use upstream's outer Krylov. Gauge
-  //   import, generations and the rebuild tiers are unchanged. Needs HASEN_GRID_MG_RUNGS.
-  //   Unset or 0 = today's path, unchanged.
-  // HASEN_GRID_MG_DENSE_RUNGS=<csv> -- with UPSTREAM=1, these Grid-MG rungs' deriv/action solves
-  //   are preconditioned with the exact dense coarsest-level solve (DenseCoarseMatrix), every
-  //   other Grid-MG solve with the GCR coarsest level (ours). HASEN_GRID_MG_DENSE_HEATBATH_RUNGS
-  //   = the same for the Grid-MG heatbath solves (rung k's heatbath solves at ladder[k+1]).
-  //   Subsets of HASEN_GRID_MG_RUNGS and HASEN_GRID_MG_HEATBATH_RUNGS. Measured 12-02 at 48^3:
-  //   fewer iterations at the donor's mass and next to it, more further away; tolerances are
-  //   the same either way (allowed by the user, 12-02, decided on a paired trajectory).
-  bool grid_mg_upstream = false;
-  if (const char *v = std::getenv("HASEN_GRID_MG_UPSTREAM"); v && *v) {
-    if (std::string(v) == "1") {
-      grid_mg_upstream = true;
-    } else if (std::string(v) != "0") {
-      std::cerr << "HASEN_GRID_MG_UPSTREAM=" << v << ": use 0 or 1.\n";
-      exit(1);
-    }
-  }
-  const std::set<int> grid_mg_dense_rungs = parse_grid_rung_list("HASEN_GRID_MG_DENSE_RUNGS");
-  const std::set<int> grid_mg_dense_hb_rungs =
-      parse_grid_rung_list("HASEN_GRID_MG_DENSE_HEATBATH_RUNGS");
-  if (grid_mg_upstream) {
-    const char *r = std::getenv("HASEN_GRID_MG_RUNGS");
-    if (!r || !*r) {
-      std::cerr << "HASEN_GRID_MG_UPSTREAM=1 needs HASEN_GRID_MG_RUNGS: it selects the backend "
-                   "of the Grid-MG rungs, and none is listed.\n";
-      exit(1);
-    }
-  }
-  if (!grid_mg_upstream && (!grid_mg_dense_rungs.empty() || !grid_mg_dense_hb_rungs.empty())) {
-    std::cerr << "HASEN_GRID_MG_DENSE_RUNGS / HASEN_GRID_MG_DENSE_HEATBATH_RUNGS need "
-                 "HASEN_GRID_MG_UPSTREAM=1: the dense coarsest level is an upstream-class option.\n";
+  // ── Grid-MG coarsest level per solve: HASEN_GRID_MG_DENSE_RUNGS, _DENSE_HEATBATH_RUNGS ──
+  // The Grid-MG solve chains (src/grid_mg/mg_upstream_hierarchy.h) end on the exact dense
+  // coarsest-level solve (DenseCoarseMatrix) or on one GCR pass (GRID_MG_COARSE2_*). Default:
+  // dense for the deriv/action solves of rungs 0,1 and the heatbath of rung 0 (the solves at
+  // -0.2416 and -0.2400 on the 48^3 ladder), on those of them that use the multigrid at all; GCR
+  // for every other Grid-MG solve. Measured 12-02 at 48^3: fewer iterations at the donor's mass
+  // and next to it, more further away; tolerances are the same either way (user, 12-02; adopted
+  // after gate b, 12-03). HASEN_GRID_MG_DENSE_RUNGS=<csv> / HASEN_GRID_MG_DENSE_HEATBATH_RUNGS=
+  // <csv> replace the default (each a subset of HASEN_GRID_MG_RUNGS / HASEN_GRID_MG_HEATBATH_RUNGS;
+  // rung k's heatbath solves at ladder[k+1]); set EMPTY = GCR for all of those solves.
+  // HASEN_GRID_MG_UPSTREAM selected the upstream classes while a second backend on Grid's
+  // deprecated classes existed (removed on branch mg-cleanup, 2026-12-03): 1 is accepted and
+  // does nothing (scripts set it), anything else exits.
+  if (const char *v = std::getenv("HASEN_GRID_MG_UPSTREAM"); v && *v && std::string(v) != "1") {
+    std::cerr << "HASEN_GRID_MG_UPSTREAM=" << v << ": the deprecated-class multigrid backend was "
+                 "removed (2026-12-03); upstream Grid's multigrid classes are the only Grid-MG "
+                 "backend. Unset the variable (1 is accepted and does nothing); the old backend "
+                 "is in binaries built from the fork's tag on commit 8b076175.\n";
     exit(1);
   }
-  {
-    const std::set<int> hb_listed = parse_grid_rung_list("HASEN_GRID_MG_HEATBATH_RUNGS");
-    for (int k : grid_mg_dense_hb_rungs)
-      if (!hb_listed.count(k)) {
-        std::cerr << "HASEN_GRID_MG_DENSE_HEATBATH_RUNGS: rung " << k
-                  << " is not in HASEN_GRID_MG_HEATBATH_RUNGS.\n";
+  const std::set<int> grid_mg_listed_rungs = parse_grid_rung_list("HASEN_GRID_MG_RUNGS");
+  const std::set<int> grid_mg_listed_hb_rungs =
+      parse_grid_rung_list("HASEN_GRID_MG_HEATBATH_RUNGS");
+  auto dense_rung_list = [&](const char *name, const std::set<int> &dflt,
+                             const std::set<int> &listed, const char *listed_name) {
+    std::set<int> out;
+    if (!std::getenv(name)) {  // unset: the default, on the rungs that use the multigrid
+      for (int k : dflt)
+        if (listed.count(k)) out.insert(k);
+      return out;
+    }
+    out = parse_grid_rung_list(name);  // set empty = the empty set
+    for (int k : out)
+      if (!listed.count(k)) {
+        std::cerr << name << ": rung " << k << " is not in " << listed_name << ".\n";
         exit(1);
       }
-  }
+    return out;
+  };
+  const std::set<int> grid_mg_dense_rungs = dense_rung_list(
+      "HASEN_GRID_MG_DENSE_RUNGS", {0, 1}, grid_mg_listed_rungs, "HASEN_GRID_MG_RUNGS");
+  const std::set<int> grid_mg_dense_hb_rungs =
+      dense_rung_list("HASEN_GRID_MG_DENSE_HEATBATH_RUNGS", {0}, grid_mg_listed_hb_rungs,
+                      "HASEN_GRID_MG_HEATBATH_RUNGS");
   // ── HASEN_GRID_MG_RUNGS: pure-Grid multigrid rung solver (no QUDA) ─────────
   // HASEN_GRID_MG_RUNGS=<csv> -- these rungs' DerivativeSolver AND ActionSolver (both solve
   //   Mpc(DenOp) at ladder[k]; one GridMGSchurSolver per rung fills both slots, at cg_tol_drv,
   //   as the QUDA hybrid does) run a fresh fp64 flexible GCR on the action's own operator,
-  //   preconditioned by ONE fp32 three-level multigrid (the gq-mg GMG3 recipe = best2 with a
-  //   4-step fine post-smoother, src/grid_mg/, tunables GRID_MG_* in grid_mg_params.h; M2 ran
-  //   best2, GRID_MG_SMOOTHER_NSTEP=8 restores it).  The hierarchy sits on LightOpsF[k0], k0 = the
+  //   preconditioned by ONE fp32 three-level multigrid on upstream Grid's multigrid classes (the
+  //   gq-mg GMG3 recipe = best2 with a 4-step fine post-smoother, src/grid_mg/, tunables GRID_MG_*
+  //   in grid_mg_params.h; M2 ran best2, GRID_MG_SMOOTHER_NSTEP=8 restores it), on the dense or
+  //   GCR coarsest level per solve (block above).  The hierarchy sits on LightOpsF[k0], k0 = the
   //   LOWEST listed rung (the donor), and is built lazily at the donor's first solve; every
   //   other listed rung shares it unchanged (GCR at its own mass, donor's hierarchy).  Only the
   //   donor imports the gauge into it (GridMGSchurSolver::SetGauge), which is exact because the
@@ -894,12 +893,6 @@ int main(int argc, char **argv) {
       std::cerr << "HASEN_GRID_MG_RUNGS=" << grid_mg_env << " lists no rung.\n";
       exit(1);
     }
-    for (int k : grid_mg_dense_rungs)
-      if (!grid_mg_rungs.count(k)) {
-        std::cerr << "HASEN_GRID_MG_DENSE_RUNGS: rung " << k << " is not in HASEN_GRID_MG_RUNGS="
-                  << grid_mg_env << ".\n";
-        exit(1);
-      }
     // FORCES_ONLY: a skipped rung never solves, so it must not be the donor (the hierarchy
     // imports its gauge only through the donor): drop skipped rungs, as the QUDA lists above
     // are de-routed, and the lowest SURVIVING listed rung becomes the donor.
@@ -918,24 +911,22 @@ int main(int argc, char **argv) {
     if (!grid_mg_rungs.empty()) {
       const int k0 = *grid_mg_rungs.begin();
       grid_mg_donor = k0;
-      // Upstream backend: the chains carry a dense coarsest level if any Grid-MG solve asks for
-      // it, a GCR one if any does not (heatbaths counted on the rungs that survive FORCES_ONLY).
-      GridMGHierarchy::UpstreamOptions grid_mg_up;
-      if (grid_mg_upstream) {
-        const std::set<int> hb_listed = parse_grid_rung_list("HASEN_GRID_MG_HEATBATH_RUNGS");
+      // The solve chains: a dense coarsest level if any Grid-MG solve asks for it, a GCR one if
+      // any does not (heatbaths counted on the rungs that survive FORCES_ONLY).
+      GridMGHierarchy::ChainOptions grid_mg_chains;
+      {
         bool any_dense = false, any_gcr = false;
         for (int k : grid_mg_rungs) (grid_mg_dense_rungs.count(k) ? any_dense : any_gcr) = true;
-        for (int k : hb_listed)
+        for (int k : grid_mg_listed_hb_rungs)
           if (grid_mg_rungs.count(k)) (grid_mg_dense_hb_rungs.count(k) ? any_dense : any_gcr) = true;
-        grid_mg_up.on = true;
-        grid_mg_up.dense = any_dense;
-        grid_mg_up.gcr = any_gcr;
-        grid_mg_up.rbGridD = &RBGrid_;  // the fp64 grid of LightOps, the action operators
+        grid_mg_chains.dense = any_dense;
+        grid_mg_chains.gcr = any_gcr;
+        grid_mg_chains.rbGridD = &RBGrid_;  // the fp64 grid of LightOps, the action operators
       }
       GridMGH = std::make_unique<GridMGHierarchy>(*LightOpsF[k0], &GridF, &RBGridF, Odd,
                                                   GridMGParams::from_env(),
                                                   "PF" + std::to_string(k0) + " hierarchy",
-                                                  grid_mg_up);
+                                                  grid_mg_chains);
       for (int k : grid_mg_rungs) {
         if (k < k0)  // cannot happen: k0 is the set's minimum
           std::cout << GridLogMessage << "[Ladder] NOTE: Grid-MG rung " << k
@@ -948,15 +939,14 @@ int main(int argc, char **argv) {
       std::cout << GridLogMessage << "[Ladder] Grid-MG hierarchy: donor rung " << k0
                 << " mass=" << ladder[k0] << " cb=Odd fp32, outer fp64 FGCR tol=" << cg_tol_drv
                 << " | " << GridMGH->Params().Summary() << std::endl;
-      if (grid_mg_upstream) {
-        std::cout << GridLogMessage << "[Ladder] Grid-MG backend: upstream Grid multigrid classes"
-                  << " (HASEN_GRID_MG_UPSTREAM=1), outer fp64 MrhsPGCR; dense coarsest level on"
-                  << " rungs {";
-        for (int k : grid_mg_dense_rungs) std::cout << " " << k;
-        std::cout << " } heatbaths {";
-        for (int k : grid_mg_dense_hb_rungs) std::cout << " " << k;
-        std::cout << " }, GCR coarsest level elsewhere" << std::endl;
-      }
+      std::cout << GridLogMessage << "[Ladder] Grid-MG backend: upstream Grid multigrid classes"
+                << ", outer fp64 MrhsPGCR; dense coarsest level on rungs {";
+      for (int k : grid_mg_dense_rungs) std::cout << " " << k;
+      std::cout << " }" << (std::getenv("HASEN_GRID_MG_DENSE_RUNGS") ? "" : " (default)")
+                << " heatbaths {";
+      for (int k : grid_mg_dense_hb_rungs) std::cout << " " << k;
+      std::cout << " }" << (std::getenv("HASEN_GRID_MG_DENSE_HEATBATH_RUNGS") ? "" : " (default)")
+                << ", GCR coarsest level elsewhere" << std::endl;
     } else {
       std::cout << GridLogMessage << "[Ladder] Grid-MG: every listed rung is skipped by "
                                      "FORCES_ONLY; no hierarchy built" << std::endl;
@@ -1302,17 +1292,14 @@ int main(int argc, char **argv) {
           ds << "Grid-MG donor (builds the fp32 hierarchy at this mass)";
         else
           ds << "Grid-MG shared (GCR at own mass, rung " << grid_mg_donor << "'s hierarchy)";
-        if (GridMGRungSolver[k] && grid_mg_upstream)
+        if (GridMGRungSolver[k])
           ds << " [upstream classes, " << (grid_mg_dense_rungs.count(k) ? "dense" : "GCR")
              << " coarsest level]";
         if (GridMGHeatbathSolver[k])
           hb << "Grid-MG shared (GCR at mass " << ladder[k+1] << ", rung " << grid_mg_donor
              << "'s hierarchy, tol " << cg_tol_act
-             << ", imports the gauge if the hierarchy lacks it)"
-             << (grid_mg_upstream
-                     ? (grid_mg_dense_hb_rungs.count(k) ? " [upstream classes, dense coarsest level]"
-                                                        : " [upstream classes, GCR coarsest level]")
-                     : "");
+             << ", imports the gauge if the hierarchy lacks it) [upstream classes, "
+             << (grid_mg_dense_hb_rungs.count(k) ? "dense" : "GCR") << " coarsest level]";
         else if (GridMixedHeatbathSolver[k] && grid_reliable_cg_delta > 0.0)
           hb << "Grid reliable-update CG (one fp32 CG, Delta=" << grid_reliable_cg_delta
              << ", mass " << ladder[k+1] << ", tol " << cg_tol_act << ")";

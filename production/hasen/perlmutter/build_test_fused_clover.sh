@@ -1,14 +1,14 @@
 #!/bin/bash
 # Build the standalone fused-clover-force test (src/clover_force/test_fused_clover_force.cc) on
 # Perlmutter against the STOCK (patched) Grid tree -- pure Grid, no QUDA. Modelled on
-# build_test_grid_mg.sh: same environment (config.sh -> machines/perlmutter.sh), same stock tree
-# resolution, include order, shadowing guard and ldd checks. Spec: M5 fix 2 of
+# build_test_grid_mg.sh (deleted 2026-12-03, in git history up to 203d60df): same environment
+# (config.sh -> machines/perlmutter.sh), same stock tree resolution, include order, shadowing guard and ldd checks. Spec: M5 fix 2 of
 # __docs/2026_09_30_pure_grid_force_cost_analysis.md.
 #
 # Include order: -I$HB/include (carried headers + params.h) FIRST, then -I$HB/src (so
 # "clover_force/..." resolves), then the staged Grid SOURCE tree and its build dir, and only then
 # grid-config's flags (whose -I<prefix>/include is a pre-patch-04 `make install`; see
-# build_test_grid_mg.sh).
+# src/grid_mg/PROVENANCE.md, "Build trap found while building").
 #
 # Extra check: the staged source tree must carry patch 01 (the MooDeriv/MeeDeriv bodies this test
 # compares against). The bodies are compiled into libGrid.a, so this is a proxy; an unpatched

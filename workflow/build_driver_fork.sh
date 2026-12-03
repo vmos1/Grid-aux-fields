@@ -23,12 +23,14 @@ HB=$TREE/production/hasen
 [ -f "$BUILD/Grid/libGrid.a" ] || { echo "ERROR: $BUILD/Grid/libGrid.a missing: build the library first." >&2; exit 1; }
 [ -f "$HB/params.h" ] || { echo "ERROR: $HB/params.h missing." >&2; exit 1; }
 
-# Patch 04 must be in the tree (the Grid-MG route coarsens on the Odd checkerboard).
-# Upstream develop 3232b438 keeps this header under multigrid/deprecated/.
-GCM=$TREE/Grid/algorithms/multigrid/deprecated/GeneralCoarsenedMatrix.h
-N04=$(grep -c 'Honour the checkerboard of the subspace' "$GCM" || true)
-[ "$N04" -ge 2 ] || { echo "ERROR: $GCM lacks patch 04 ($N04 of 2 hunks)." >&2; exit 1; }
-echo "OK: patch 04 present ($N04 hunks)."
+# The Grid-MG route coarsens on the Odd checkerboard: the fork's fix to upstream's
+# MultiGeneralCoarsenedOperator::CoarsenOperator (the phases carry the subspace's checkerboard)
+# must be in the tree. (Until branch mg-cleanup, 2026-12-03, this checked patch 04 of the
+# deprecated GeneralCoarsenedMatrix.h, which the driver no longer uses.)
+GCM=$TREE/Grid/algorithms/multigrid/GeneralCoarsenedMatrixMultiRHS.h
+NCB=$(grep -c "phaF\[p\].Checkerboard() = Subspace\[0\].Checkerboard()" "$GCM" || true)
+[ "$NCB" -ge 1 ] || { echo "ERROR: $GCM lacks the fork's checkerboard fix to CoarsenOperator." >&2; exit 1; }
+echo "OK: checkerboard fix present in $GCM."
 
 SRC=${SRC:-$HB/gen_qcd_hasenbusch_tune_compact_schur.cc}
 BIN=${BIN:-$BUILD/production/hasen/gen_qcd_hasenbusch_tune_compact_schur_fork}
@@ -78,7 +80,7 @@ check_used() {
   fi
   echo "OK: compiled $used"
 }
-check_used 'multigrid/deprecated/GeneralCoarsenedMatrix.h$' "$GCM"
+check_used 'multigrid/GeneralCoarsenedMatrixMultiRHS.h$' "$GCM"
 check_used 'pseudofermion/TwoFlavourSchurCloverAction.h$' "$TREE/Grid/qcd/action/pseudofermion/TwoFlavourSchurCloverAction.h"
 
 echo "--- ldd: no QUDA, zero 'not found' ---"

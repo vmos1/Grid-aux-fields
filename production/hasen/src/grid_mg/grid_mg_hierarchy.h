@@ -1,17 +1,24 @@
-// grid_mg_hierarchy.h  (pure-Grid HMC, M2: the `best2` multigrid as a rung solver)
+// grid_mg_hierarchy.h  (pure-Grid HMC: the fp32 three-level multigrid as a rung solver)
 //
-// GridMGHierarchy: the fp32 three-level multigrid preconditioner of the gq-mg campaign's `best2`
-// recipe, built on ONE fp32 compact-clover operator (the donor mass) and exposed as a
-// LinearFunction<LatticeFermionD> for an fp64 outer solver. One hierarchy per donor mass; rungs
-// that share it use it unchanged (the hybrid's model).
-// Spec: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md §2 item 4.
+// GridMGHierarchy: the fp32 three-level multigrid preconditioner of the HMC's light-quark ratio
+// rungs, built on ONE fp32 compact-clover operator (the donor mass) and used by fp64 outer
+// solves of the rungs' Schur operators. One hierarchy per donor mass; rungs that share it use
+// it unchanged (the hybrid's model). M2 design: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md
+// §2 item 4; the coarse levels are upstream Grid's current multigrid classes.
 //
-// Construction order, solver types and every numerical choice follow the probe's
-// `--probe-mg-precision single --probe-coarse-precon mg --probe-coarse-apply stencil` path
-// (probe_grid_mg_schur_clover.cc lines 1448-1671 at workflow commit 9c6e99683d34), with the
-// probe's fp64 subspace, fp64 coarse operator and fp64 V-cycle dropped (under best2 they were
-// never applied: "dead weight, 4 GB per rank at C3"). Level 1 = fine / block on the red-black
-// fp32 grid, level 2 = level 1 / block2 on the full level-1 grid.
+// Who does what:
+//   this class           the gauge field (fp64 U -> persistent fp32 copy -> opF), generations,
+//                        gauge fingerprints, the state of the two rebuild tiers, and the level-1
+//                        near-null vectors: GCR inverse iteration from Gaussian noise on the fp32
+//                        Schur operator (ProbeMG::create_subspace_gcr, mg_solvers.h) into an
+//                        Aggregation, then gamma5-doubled (QUDA's spin_block_size 2);
+//   UpstreamMGHierarchy  everything coarser, from upstream Grid's classes (mg_upstream_hierarchy.h):
+//                        both coarse operators (MultiGeneralCoarsenedOperator), the transfers
+//                        (MultiRHSBlockProject), the level-2 near-null vectors, the dense
+//                        (DenseCoarseMatrix) and/or GCR coarsest level, the V-cycles, the
+//                        fp64/fp32 seam, and the outer fp64 Krylov the rung solvers call
+//                        (Levels().OuterSolve, from GridMGSchurSolver).
+// Every numerical setting is GridMGParams' (grid_mg_params.h, GMG3 recipe by default).
 //
 //   SetGauge(U)  fp64 U -> persistent fp32 UmuF (persistent precision-change map), then
 //                opF.ImportGauge(UmuF); ++generation. A hierarchy that is not built yet, or has
@@ -22,24 +29,20 @@
 //                doubled links are recorded per generation once TrackGauge() is on; a
 //                fingerprint recorded at an older generation never counts. TrackGauge() off
 //                (every run without HASEN_GRID_MG_HEATBATH_RUNGS) = SetGauge exactly as in M2.
-//   Build()      destroys every level object and re-creates it (re-coarsening in place is not
-//                possible: _A lives on the padded grid after ExchangeCoarseLinks), reseeding
-//                the setup RNGs from params.seed first, so a build is a pure function of the
-//                current gauge field and the parameters. Grids, geometries and RNGs are
-//                created once in the constructor and reused.
+//   Build()      frees the previous coarse levels, reseeds the setup RNG from params.seed, makes
+//                the level-1 near-null vectors, hands them to UpstreamMGHierarchy::Build (its
+//                transfer keeps its own copy) and frees them. A build is a pure function of the
+//                current gauge field and the parameters. Grids and RNGs are created once in the
+//                constructor and reused.
 //
-// ⛔ Lifetimes. GeneralCoarsenedMatrix holds its NonLocalStencilGeometry BY REFERENCE, and the
-// solvers and V-cycles hold references to operators and aggregations, so all of them are owned
-// here, destroyed in reverse order before a rebuild and in the destructor. The OpCounts object
-// is per hierarchy (never share one between hierarchies).
+// The multigrid this class used to build itself on Grid's deprecated classes
+// (DeprecatedGeneralCoarsenedMatrix with the probe's FlexibleGCR / MGPreconditioner chain, the
+// former default) was removed on branch mg-cleanup (2026-12-03); it stays reachable at the
+// fork's tag on commit 8b076175.
 //
-// Upstream backend (UpstreamOptions::on, the driver's HASEN_GRID_MG_UPSTREAM=1, branch
-// mg-upstream-port): Build() makes the level-1 near-null vectors exactly as below (same
-// generator, same seed), then hands them to an UpstreamMGHierarchy (mg_upstream_hierarchy.h:
-// upstream Grid's current multigrid classes) instead of building our coarse levels, and frees
-// them (the upstream transfer keeps its own copy). Gauge import, generations, fingerprints and
-// the rebuild tiers are unchanged; the rung solvers then call UpstreamH().OuterSolve. Off (the
-// default) runs none of that code: today's path.
+// Lifetimes: UpstreamMGHierarchy references schurF_ and counts_, so it is declared after them
+// and destroyed before them. The OpCounts object is per hierarchy (never share one between
+// hierarchies).
 
 #pragma once
 
@@ -48,7 +51,6 @@
 
 #include "gauge_fingerprint.h"
 #include "grid_mg_params.h"
-#include "mg_components.h"
 #include "mg_solvers.h"
 #include "mg_upstream_hierarchy.h"
 
@@ -59,16 +61,13 @@
 
 namespace Grid {
 
-// The upstream backend of GridMGHierarchy (see the file header). on = false is today's path.
-//   dense / gcr: which coarsest levels the upstream chains carry (at least one when on);
-//   rbGridD: the fp64 red-black grid of the action operators the rung solvers solve on.
-// At namespace scope, not nested: a nested struct with default member initialisers cannot be
-// a default argument of its enclosing class's constructor.
-struct GridMGUpstreamOptions {
-  bool on = false;
-  bool dense = false;
-  bool gcr = true;
-  GridBase *rbGridD = nullptr;
+// The solve chains a hierarchy carries, one per coarsest level (at least one), and the fp64
+// red-black grid of the action operators the rung solvers solve on (the fp64/fp32 seam converts
+// to it). At namespace scope, not nested, so a caller can brace-initialise it before the class.
+struct GridMGChainOptions {
+  bool dense = false;           // the exact dense coarsest level (DenseCoarseMatrix)
+  bool gcr = true;              // one GCR pass at coarse2_tol on A2 + coarse2_shift
+  GridBase *rbGridD = nullptr;  // required
 };
 
 class GridMGHierarchy {
@@ -80,25 +79,18 @@ class GridMGHierarchy {
   // SchurDiagMooeeOperator): Mpc = M_oo - M_oe M_ee^-1 M_eo on the Odd checkerboard.
   typedef SchurDiagMooeeOperator<WCF_f, LatticeFermionF> SchurOpF;
 
-  // Level 1 (instantiations exactly as the probe's fp32 hierarchy).
+  // Level-1 near-null vectors: kNbasis made by inverse iteration, gamma5-doubled to 2*kNbasis.
   typedef Aggregation<vSpinColourVectorF, vTComplexF, kNbasis> Subspace1Half;
   typedef Aggregation<vSpinColourVectorF, vTComplexF, 2 * kNbasis> Subspace1;
-  typedef GeneralCoarsenedMatrix<vSpinColourVectorF, vTComplexF, 2 * kNbasis> Level1Op;
-  typedef Level1Op::CoarseVector CoarseVector1;
-  typedef ProbeMG::StencilCoarseApply<vSpinColourVectorF, vTComplexF, 2 * kNbasis> Stencil1;
-  // Level 2: Fobj = the level-1 site vector, and the coarse complex type one tensor level deeper
-  // (iScalar<vTComplexF>, probe L158 / Test_dwf_hdcr.cc:291).
-  typedef Level1Op::siteVector L1Site;  // iVector<vTComplexF, 48>
-  typedef iScalar<vTComplexF> CComplex2;
-  typedef Aggregation<L1Site, CComplex2, kNbasis2> Subspace2;
-  typedef GeneralCoarsenedMatrix<L1Site, CComplex2, kNbasis2> Level2Op;
-  typedef Level2Op::CoarseVector CoarseVector2;
-  typedef ProbeMG::StencilCoarseApply<L1Site, CComplex2, kNbasis2> Stencil2;
+  typedef UpstreamMGHierarchy::Bottom Bottom;
+  typedef GridMGChainOptions ChainOptions;
 
   // Empty string = the geometry is usable; otherwise a message naming the offending dimension.
   // Checks every divisibility the grid constructors and subdivides() would assert on, so a bad
   // (lattice, --mpi, block, block2) combination fails with a readable line instead of a bare
-  // assert. Public so a caller can test candidate blocks.
+  // assert: the coarse grids split over the same ranks as the fine one, and the level-1 blocks
+  // must not straddle the fp32 fine grid's SIMD lanes. Public so a caller can test candidate
+  // blocks.
   static std::string CheckGeometry(GridBase *GridF, const Coordinate &block,
                                    const Coordinate &block2)
   {
@@ -141,27 +133,18 @@ class GridMGHierarchy {
             << " ranks";
         return err.str();
       }
-      const int c2loc = c2 / procs[d];
-      if (c2loc % simd[d] != 0) {
-        err << "dim " << d << ": level-2 local extent " << c2loc
-            << " not divisible by the fp32 SIMD layout " << simd[d]
-            << " (change --mpi or block2)";
-        return err.str();
-      }
     }
     return "";
   }
 
-  typedef GridMGUpstreamOptions UpstreamOptions;  // defined above the class (default argument)
-
   GridMGHierarchy(WCF_f &opF, GridCartesian *GridF, GridRedBlackCartesian *RBGridF, int cb,
-                  const GridMGParams &params, std::string name,
-                  const UpstreamOptions &upstream = UpstreamOptions())
+                  const GridMGParams &params, std::string name, const ChainOptions &chains)
       : opF_(opF), GridF_(GridF), RBGridF_(RBGridF), cb_(cb), params_(params),
-        name_(std::move(name)), UmuF_(GridF), schurF_(opF),
-        countedSchurF_(schurF_, counts_.fine)
+        name_(std::move(name)), UmuF_(GridF), schurF_(opF)
   {
     GRID_ASSERT(cb_ == Even || cb_ == Odd);
+    GRID_ASSERT(chains.rbGridD != nullptr);
+    GRID_ASSERT(chains.dense || chains.gcr);
     if (opF_.FermionRedBlackGrid() != (GridBase *)RBGridF_ || opF_.GaugeGrid() != (GridBase *)GridF_) {
       std::cout << GridLogError << Tag() << "opF was not built on the GridF/RBGridF passed in"
                 << std::endl;
@@ -177,47 +160,26 @@ class GridMGHierarchy {
                 << GridMGParams::CoordinateString(params_.block2) << ")" << std::endl;
       GRID_ASSERT(0);
     }
+    // The level-1 grid of the near-null vectors' Aggregation (create_subspace_gcr works on the
+    // fine grid only; the coarse operators live on UpstreamMGHierarchy's own grids).
     Coordinate c1 = GridF_->GlobalDimensions();
-    Coordinate c2 = c1;
-    for (int d = 0; d < 4; ++d) {
-      c1[d] = c1[d] / params_.block[d];
-      c2[d] = c1[d] / params_.block2[d];
-    }
+    for (int d = 0; d < 4; ++d) c1[d] = c1[d] / params_.block[d];
     Coarse1F_.reset(new GridCartesian(c1, GridF_->_simd_layout, GridF_->_processors));
-    Coarse2F_.reset(new GridCartesian(c2, GridF_->_simd_layout, GridF_->_processors));
-    // The real gates (what blockProject/blockPromote assert internally), before anything costly.
-    subdivides(Coarse1F_.get(), RBGridF_);
-    subdivides(Coarse2F_.get(), Coarse1F_.get());
-
-    geom1_.reset(new NonLocalStencilGeometry4D(Coarse1F_.get(), GridMGParams::stencil_hops));
-    geom2_.reset(new NonLocalStencilGeometry4D(Coarse2F_.get(), GridMGParams::stencil_hops));
+    subdivides(Coarse1F_.get(), RBGridF_);  // the gate the block transfers assert internally
 
     // Fine noise must come from an RNG on the FULL fp32 grid: GridParallelRNG::fill of a
     // checkerboarded field builds its temporary on the RNG's own grid (Lattice_rng.h:370).
-    // Level-2 noise lives on the level-1 grid and needs its own RNG there.
     rngF_.reset(new GridParallelRNG(GridF_));
-    rng1_.reset(new GridParallelRNG(Coarse1F_.get()));
 
     std::cout << GridLogMessage << Tag() << "cb " << (cb_ == Odd ? "Odd" : "Even") << " mass "
               << opF_.Mass() << " | fine "
-              << GridMGParams::CoordinateString(GridF_->GlobalDimensions()) << " level-1 "
-              << GridMGParams::CoordinateString(Coarse1F_->GlobalDimensions()) << " (rdim "
-              << GridMGParams::CoordinateString(Coarse1F_->_rdimensions) << ", npoint "
-              << geom1_->npoint << ") level-2 "
-              << GridMGParams::CoordinateString(Coarse2F_->GlobalDimensions()) << " (rdim "
-              << GridMGParams::CoordinateString(Coarse2F_->_rdimensions) << ", npoint "
-              << geom2_->npoint << ")" << std::endl;
-    if (upstream.on) {
-      GRID_ASSERT(upstream.rbGridD != nullptr);
-      GRID_ASSERT(upstream.dense || upstream.gcr);
-      // Tallies into counts_, so the solve log's vcycle_applies keep their meaning.
-      upstream_.reset(new UpstreamMGHierarchy(schurF_, GridF_, RBGridF_, upstream.rbGridD, cb_,
-                                              params_, upstream.dense, upstream.gcr,
-                                              name_ + " upstream", &counts_));
-      std::cout << GridLogMessage << Tag() << "backend: upstream Grid multigrid classes"
-                << " (coarsest level:" << (upstream.dense ? " dense" : "")
-                << (upstream.gcr ? " gcr" : "") << ")" << std::endl;
-    }
+              << GridMGParams::CoordinateString(GridF_->GlobalDimensions())
+              << " | upstream Grid multigrid classes, coarsest level:"
+              << (chains.dense ? " dense" : "") << (chains.gcr ? " gcr" : "") << std::endl;
+    // Tallies into counts_, so the solve log's vcycle_applies keep their meaning.
+    upstream_.reset(new UpstreamMGHierarchy(schurF_, GridF_, RBGridF_, chains.rbGridD, cb_,
+                                            params_, chains.dense, chains.gcr,
+                                            name_ + " upstream", &counts_));
   }
 
   ~GridMGHierarchy() { DestroyLevels(); }
@@ -298,145 +260,25 @@ class GridMGHierarchy {
     for (int b = 0; b < 2 * kNbasis; ++b) GRID_ASSERT(UV_->subspace[b].Checkerboard() == cb_);
     const double t1 = sync();
 
-    // ---- upstream backend: upstream's classes from these vectors, then done ---------------
-    if (upstream_) {
-      upstream_->Build(UV_->subspace);
-      UV_.reset();  // the upstream transfer holds the basis (BLAS store): one copy, not two
-      const double tu = sync();
-      built_ = true;
-      needs_build_ = false;
-      rebuild_pending_ = false;
-      built_generation_ = generation_;
-      last_setup_s_ = (tu - t0) / 1.0e6;
-      const UpstreamMGHierarchy::BuildTimes &bt = upstream_->Times();
-      std::cout << GridLogMessage << Tag() << "build #" << builds_ << " (" << reason << ", gen "
-                << generation_ << "): level-1 vectors " << (t1 - t0) / 1.0e6
-                << " s, upstream classes " << (tu - t1) / 1.0e6 << " s (level-1 coarsen "
-                << bt.l1_coarsen << ", level-2 vectors " << bt.l2_vectors << ", level-2 coarsen "
-                << bt.l2_coarsen << ", dense bottom " << bt.dense << ", chains " << bt.chains
-                << "), total " << last_setup_s_ << " s" << std::endl;
-      return;
-    }
-
-    // ---- level 1: coarsen Mpc (patch 04 makes CoarsenOperator parity-agnostic) ------------
-    L1_.reset(new Level1Op(*geom1_, RBGridF_, Coarse1F_.get()));
-    L1_->CoarsenOperator(schurF_, *UV_);
-    linop1_.reset(new NonHermitianLinearOperator<Level1Op, CoarseVector1>(*L1_));
-    if (geom1_->npoint == 9) {
-      stencil1_.reset(new Stencil1(*L1_, Coarse1F_.get(), p.coarse_shift));
-    } else {
-      // Probe fallback (lines 1590-1601): an extent-2 dimension merges the +1/-1 shifts.
-      shifted1_.reset(
-          new ShiftedNonHermitianLinearOperator<Level1Op, CoarseVector1>(*L1_, p.coarse_shift));
-      std::cout << GridLogMessage << Tag() << "level-1 stencil apply unavailable (npoint "
-                << geom1_->npoint << " != 9); using the general apply" << std::endl;
-    }
-    LinearOperatorBase<CoarseVector1> &apply1 =
-        stencil1_ ? static_cast<LinearOperatorBase<CoarseVector1> &>(*stencil1_)
-                  : static_cast<LinearOperatorBase<CoarseVector1> &>(*shifted1_);
-    counted1_.reset(new ProbeMG::CountingLinearOperator<CoarseVector1>(apply1, counts_.coarse));
-    const double t2 = sync();
-
-    // ---- level 2: the shifted level-1 stencil operator aggregated again ------------------
-    rng1_->SeedFixedIntegers(
-        std::vector<int>({p.seed + 4, p.seed + 5, p.seed + 6, p.seed + 7}));
-    Agg2_.reset(new Subspace2(Coarse2F_.get(), Coarse1F_.get(), Even));  // full grid: cb moot
-    ProbeMG::create_subspace_gcr(*rng1_, *counted1_, *Agg2_, kNbasis2, p.l2_subspace_tol,
-                                 p.l2_subspace_rounds, p.l2_subspace_mmax, p.l2_subspace_nstep,
-                                 p.l2_subspace_maxiter, /*use_fast_gcr=*/true, /*quiet=*/true,
-                                 /*relax=*/false, /*from_subspace=*/false, inner_verbose);
-    const double t3 = sync();
-    // The level-1 operator is 9-point, so a 9-point level-2 stencil is exact.
-    L2_.reset(new Level2Op(*geom2_, Coarse1F_.get(), Coarse2F_.get()));
-    L2_->CoarsenOperator(*counted1_, *Agg2_);
-    linop2_.reset(new NonHermitianLinearOperator<Level2Op, CoarseVector2>(*L2_));
-    if (geom2_->npoint == 9) {
-      stencil2_.reset(new Stencil2(*L2_, Coarse2F_.get(), p.coarse2_shift));
-    } else {
-      shifted2_.reset(
-          new ShiftedNonHermitianLinearOperator<Level2Op, CoarseVector2>(*L2_, p.coarse2_shift));
-      if (builds_ == 1)
-        std::cout << GridLogMessage << Tag() << "level-2 stencil apply unavailable (npoint "
-                  << geom2_->npoint << " != 9: a level-2 dimension has extent 2); using the"
-                  << " general apply" << std::endl;
-    }
-    LinearOperatorBase<CoarseVector2> &apply2 =
-        stencil2_ ? static_cast<LinearOperatorBase<CoarseVector2> &>(*stencil2_)
-                  : static_cast<LinearOperatorBase<CoarseVector2> &>(*shifted2_);
-    counted2_.reset(new ProbeMG::CountingLinearOperator<CoarseVector2>(apply2, counts_.coarse2));
-
-    // Coarsest solve (probe Coarse2SolverF).
-    coarse2Solver_.reset(new ProbeMG::FlexibleGCR<CoarseVector2>(
-        p.coarse2_tol, p.coarse2_maxiter, *counted2_, trivial2_, p.coarse2_mmax, p.coarse2_nstep));
-    coarse2Solver_->Level(5);
-    coarse2Solver_->verbose = inner_verbose;
-    coarse2Solver_->zero_guess = true;
-    coarse2Solver_->verify_residual = false;
-    // Level-1 smoother inside the level-2 cycle (probe L1SmootherF).
-    l1Smoother_.reset(new ProbeMG::FlexibleGCR<CoarseVector1>(
-        p.l1_smoother_tol, p.l1_smoother_maxiter, *counted1_, trivial1_, p.l1_smoother_mmax,
-        p.l1_smoother_nstep));
-    l1Smoother_->Level(4);
-    l1Smoother_->verbose = inner_verbose;
-    l1Smoother_->zero_guess = true;
-    l1Smoother_->verify_residual = false;
-    // Level-2 V-cycle (probe Precon2F).
-    precon2_.reset(new ProbeMG::MGPreconditioner<L1Site, CComplex2, kNbasis2>(
-        *Agg2_, *counted1_, trivial1_, *l1Smoother_, *linop2_, *coarse2Solver_));
-    precon2_->Level(3);
-    precon2_->fast_project = (p.project_mode != 0);
-    precon2_->project_mode = p.project_mode;
-    precon2_->instrument = false;
-    precon2_->persistent_temps = p.persistent_temps;
-    // Level-1 solve preconditioned by the level-2 V-cycle (probe CoarseSolverFastF).
-    coarse1Solver_.reset(new ProbeMG::FlexibleGCR<CoarseVector1>(
-        p.coarse_tol, p.coarse_maxiter, *counted1_, *precon2_, p.coarse_mmax, p.coarse_nstep));
-    coarse1Solver_->Level(3);
-    coarse1Solver_->verbose = inner_verbose;
-    coarse1Solver_->verify_residual = false;
-    coarse1Solver_->zero_guess = true;
-    const double t4 = sync();
-
-    // ---- fine level: shifted-Mpc smoother, V-cycle, fp64 boundary ------------------------
-    shiftedSchurF_.reset(new ProbeMG::ShiftedSchurOperator<LatticeFermionF>(schurF_, p.smoother_shift));
-    countedShiftedSchurF_.reset(
-        new ProbeMG::CountingLinearOperator<LatticeFermionF>(*shiftedSchurF_, counts_.fine));
-    smootherF_.reset(new ProbeMG::FlexibleGCR<LatticeFermionF>(
-        p.smoother_tol, p.smoother_maxiter, *countedShiftedSchurF_, trivialF_, p.smoother_mmax,
-        p.smoother_nstep));
-    smootherF_->Level(2);
-    smootherF_->verbose = inner_verbose;
-    smootherF_->verify_residual = false;
-    smootherF_->zero_guess = true;
-    preconF_.reset(new ProbeMG::MGPreconditioner<vSpinColourVectorF, vTComplexF, 2 * kNbasis>(
-        *UV_, countedSchurF_, trivialF_, *smootherF_, *linop1_, *coarse1Solver_));
-    preconF_->fast_project = (p.project_mode != 0);
-    preconF_->project_mode = p.project_mode;
-    preconF_->instrument = false;
-    preconF_->persistent_temps = p.persistent_temps;
-    preconMixed_.reset(new ProbeMG::PrecisionChangeAdaptor<LatticeFermionD, LatticeFermionF>(
-        *preconF_, RBGridF_, p.persistent_precchange));
-    const double t5 = sync();
-
+    // ---- every coarser level: upstream's classes from these vectors ----------------------
+    upstream_->Build(UV_->subspace);
+    UV_.reset();  // the upstream transfer holds the basis (BLAS store): one copy, not two
+    const double tu = sync();
     built_ = true;
     needs_build_ = false;
     rebuild_pending_ = false;
     built_generation_ = generation_;
-    last_setup_s_ = (t5 - t0) / 1.0e6;
+    last_setup_s_ = (tu - t0) / 1.0e6;
+    const UpstreamMGHierarchy::BuildTimes &bt = upstream_->Times();
     std::cout << GridLogMessage << Tag() << "build #" << builds_ << " (" << reason << ", gen "
               << generation_ << "): level-1 vectors " << (t1 - t0) / 1.0e6
-              << " s, level-1 coarsen " << (t2 - t1) / 1.0e6 << " s, level 2 "
-              << (t4 - t2) / 1.0e6 << " s (vectors " << (t3 - t2) / 1.0e6 << ", coarsen+solvers "
-              << (t4 - t3) / 1.0e6 << "), fine stack " << (t5 - t4) / 1.0e6 << " s, total "
-              << last_setup_s_ << " s" << std::endl;
+              << " s, upstream classes " << (tu - t1) / 1.0e6 << " s (level-1 coarsen "
+              << bt.l1_coarsen << ", level-2 vectors " << bt.l2_vectors << ", level-2 coarsen "
+              << bt.l2_coarsen << ", dense bottom " << bt.dense << ", chains " << bt.chains
+              << "), total " << last_setup_s_ << " s" << std::endl;
   }
 
   // ---- interface used by GridMGSchurSolver -------------------------------------------------
-  LinearFunction<LatticeFermionD> &Preconditioner()
-  {
-    GRID_ASSERT(built_ && preconMixed_);
-    return *preconMixed_;
-  }
   // Soft tier: rebuild at the next SetGauge.
   void NotePendingRebuild()
   {
@@ -451,12 +293,12 @@ class GridMGHierarchy {
     build_reason_ = "forced (hard tier)";
     Build();
   }
-  // Upstream backend (file header): on or off, which coarsest levels it carries, the built object.
-  bool Upstream() const { return upstream_ != nullptr; }
-  bool UpstreamHas(UpstreamMGHierarchy::Bottom b) const { return upstream_ && upstream_->Has(b); }
-  UpstreamMGHierarchy &UpstreamH()
+  // Which coarsest levels the solve chains carry.
+  bool HasBottom(Bottom b) const { return upstream_->Has(b); }
+  // The built coarse levels and solve chains (OuterSolve; the Galerkin checks of the test).
+  UpstreamMGHierarchy &Levels()
   {
-    GRID_ASSERT(upstream_ && built_);
+    GRID_ASSERT(built_);
     return *upstream_;
   }
   int Generation() const { return generation_; }
@@ -470,19 +312,6 @@ class GridMGHierarchy {
   const std::string &Name() const { return name_; }
   const GridMGParams &Params() const { return params_; }
   const ProbeMG::OpCounts &Counts() const { return counts_; }
-
-  // ---- diagnostics access (the standalone test's Galerkin checks; our backend only) ---------
-  SchurOpF &FineSchur() { return schurF_; }
-  Subspace1 &Level1Subspace() { GRID_ASSERT(built_ && UV_); return *UV_; }
-  Level1Op &Level1Operator() { GRID_ASSERT(built_ && L1_); return *L1_; }
-  // The level-1 operator the level-1 solve and the level-2 coarsening use: A1 + coarse_shift.
-  LinearOperatorBase<CoarseVector1> &Level1Apply() { GRID_ASSERT(built_ && counted1_); return *counted1_; }
-  Subspace2 &Level2Subspace() { GRID_ASSERT(built_ && Agg2_); return *Agg2_; }
-  Level2Op &Level2Operator() { GRID_ASSERT(built_ && L2_); return *L2_; }
-  GridCartesian *Coarse1Grid() { return Coarse1F_.get(); }
-  GridCartesian *Coarse2Grid() { return Coarse2F_.get(); }
-  GridCartesian *FineGridF() { return GridF_; }
-  GridRedBlackCartesian *FineRBGridF() { return RBGridF_; }
 
  private:
   std::string Tag() const { return "[GridMG " + name_ + "] "; }
@@ -523,29 +352,8 @@ class GridMGHierarchy {
 
   void DestroyLevels()
   {
-    // Upstream backend: its level objects reference only schurF_ and counts_ (fixed members).
+    // The upstream level objects reference only schurF_ and counts_ (fixed members).
     if (upstream_) upstream_->Release();
-    // Reverse order of creation: every object below references something above it.
-    preconMixed_.reset();
-    preconF_.reset();
-    smootherF_.reset();
-    countedShiftedSchurF_.reset();
-    shiftedSchurF_.reset();
-    coarse1Solver_.reset();
-    precon2_.reset();
-    l1Smoother_.reset();
-    coarse2Solver_.reset();
-    counted2_.reset();
-    stencil2_.reset();
-    shifted2_.reset();
-    linop2_.reset();
-    L2_.reset();
-    Agg2_.reset();
-    counted1_.reset();
-    stencil1_.reset();
-    shifted1_.reset();
-    linop1_.reset();
-    L1_.reset();
     UV_.reset();
     built_ = false;
   }
@@ -557,44 +365,19 @@ class GridMGHierarchy {
   int cb_;
   GridMGParams params_;
   std::string name_;
-  std::unique_ptr<GridCartesian> Coarse1F_, Coarse2F_;
-  std::unique_ptr<NonLocalStencilGeometry4D> geom1_, geom2_;
-  std::unique_ptr<GridParallelRNG> rngF_, rng1_;
+  std::unique_ptr<GridCartesian> Coarse1F_;  // the level-1 Aggregation's grid (constructor)
+  std::unique_ptr<GridParallelRNG> rngF_;
   LatticeGaugeFieldF UmuF_;
   std::unique_ptr<precisionChangeWorkspace> ws_gauge_;
   GridBase *ws_gauge_in_ = nullptr;
   SchurOpF schurF_;
   ProbeMG::OpCounts counts_;
-  ProbeMG::CountingLinearOperator<LatticeFermionF> countedSchurF_;
-  TrivialPrecon<LatticeFermionF> trivialF_;
-  TrivialPrecon<CoarseVector1> trivial1_;
-  TrivialPrecon<CoarseVector2> trivial2_;
-  // Upstream backend: grids made once in the constructor, levels by its Build (null = off).
-  // After schurF_ and counts_, which it references, so it is destroyed before them.
+  // Grids made once in its constructor, levels by its Build. After schurF_ and counts_, which
+  // it references, so it is destroyed before them.
   std::unique_ptr<UpstreamMGHierarchy> upstream_;
 
-  // ---- level objects, destroyed and re-created by Build() ----
-  std::unique_ptr<Subspace1> UV_;
-  std::unique_ptr<Level1Op> L1_;
-  std::unique_ptr<NonHermitianLinearOperator<Level1Op, CoarseVector1>> linop1_;
-  std::unique_ptr<ShiftedNonHermitianLinearOperator<Level1Op, CoarseVector1>> shifted1_;
-  std::unique_ptr<Stencil1> stencil1_;
-  std::unique_ptr<ProbeMG::CountingLinearOperator<CoarseVector1>> counted1_;
-  std::unique_ptr<Subspace2> Agg2_;
-  std::unique_ptr<Level2Op> L2_;
-  std::unique_ptr<NonHermitianLinearOperator<Level2Op, CoarseVector2>> linop2_;
-  std::unique_ptr<ShiftedNonHermitianLinearOperator<Level2Op, CoarseVector2>> shifted2_;
-  std::unique_ptr<Stencil2> stencil2_;
-  std::unique_ptr<ProbeMG::CountingLinearOperator<CoarseVector2>> counted2_;
-  std::unique_ptr<ProbeMG::FlexibleGCR<CoarseVector2>> coarse2Solver_;
-  std::unique_ptr<ProbeMG::FlexibleGCR<CoarseVector1>> l1Smoother_;
-  std::unique_ptr<ProbeMG::MGPreconditioner<L1Site, CComplex2, kNbasis2>> precon2_;
-  std::unique_ptr<ProbeMG::FlexibleGCR<CoarseVector1>> coarse1Solver_;
-  std::unique_ptr<ProbeMG::ShiftedSchurOperator<LatticeFermionF>> shiftedSchurF_;
-  std::unique_ptr<ProbeMG::CountingLinearOperator<LatticeFermionF>> countedShiftedSchurF_;
-  std::unique_ptr<ProbeMG::FlexibleGCR<LatticeFermionF>> smootherF_;
-  std::unique_ptr<ProbeMG::MGPreconditioner<vSpinColourVectorF, vTComplexF, 2 * kNbasis>> preconF_;
-  std::unique_ptr<ProbeMG::PrecisionChangeAdaptor<LatticeFermionD, LatticeFermionF>> preconMixed_;
+  // ---- made and freed by Build() ----
+  std::unique_ptr<Subspace1> UV_;  // the gamma5-doubled level-1 vectors, until upstream copies them
 
   // ---- state ----
   bool built_ = false;
