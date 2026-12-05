@@ -18,9 +18,10 @@
 // therefore never depends on the hierarchy's age: the multigrid only preconditions. After each
 // solve one extra linop.Op gives the true relative residual |Mpc x - b| / |b|, which is logged
 // and drives the two rebuild tiers:
-//   soft  outer iterations >= threshold_count  => H.NotePendingRebuild() (next SetGauge)
+//   soft  outer iterations >= threshold_count  => H.NotePendingRebuild() (next SetGauge; the
+//         action is GRID_MG_SOFT_ACTION, a rebuild by default, see grid_mg_hierarchy.h)
 //   hard  true residual > rsd_tol_factor * tol  => H.ForceRebuildNow(), re-solve once,
-//         GRID_ASSERT if still above the factor.
+//         GRID_ASSERT if still above the factor (always a cold rebuild).
 // Spec: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md §1 and §2 item 6.
 //
 // M3: the same class also fills a rung's HeatbathSolver slot (HASEN_GRID_MG_HEATBATH_RUNGS):
@@ -113,7 +114,7 @@ class GridMGSchurSolver : public RungSolverBase {
                 << ", solver built for " << cb_ << std::endl;
       GRID_ASSERT(0);
     }
-    if (!H_.Built() || H_.NeedsBuild()) H_.Build();
+    H_.Prepare();  // the setup action due, if any (a build when none exists yet)
     ++calls_;
 
     Gamma G5(Gamma::Algebra::Gamma5);

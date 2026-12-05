@@ -42,6 +42,11 @@
 // and re-imported by every later one, so that no build hands new device memory to MPI (the
 // memory a build left behind, branch mg-build-memory: DestroyLevels).
 //
+// Refresh modes (branch mg-refresh-modes-v2, __docs/2026_12_03_mg_refresh_modes_plan.md):
+// Recoarsen() renews the coarse levels in place on a new gauge field, with the level-1 basis
+// kept (recoarsen) or replaced by a refreshed one (GridMGHierarchy's refresh); Build() is the
+// cold path and is unchanged.
+//
 // Requires the fork's fix to MultiGeneralCoarsenedOperator::CoarsenOperator (phases carry the
 // subspace's checkerboard); without it the Odd coarsening aborts in CBFromExpression.
 
@@ -137,6 +142,7 @@ class UpstreamMGHierarchy {
 
   struct BuildTimes {
     double l1_coarsen = 0, l2_vectors = 0, l2_coarsen = 0, dense = 0, chains = 0, total = 0;
+    bool l2_kept = false;  // Recoarsen with keep_level2: no level-2 vectors were made
   };
 
   // schurF: the fp32 Schur operator at the donor mass (its gauge field imported by the caller);
@@ -196,75 +202,41 @@ class UpstreamMGHierarchy {
     for (auto &v : l1_vectors) GRID_ASSERT(v.Checkerboard() == cb_);
     const GridMGParams &p = params_;
     DestroyLevels();
-    ++builds_;
-    auto sync = [this]() -> double {
-      accelerator_barrier();
-      GridF_->Barrier();
-      return usecond();
-    };
-    const double t0 = sync();
+    ++actions_;
+    const double t0 = Sync();
 
     // ---- level 1: coarsen the fp32 Schur operator; the projector keeps the basis ----------
     L1_.reset(new Level1Op(*geom1_, Coarse1_.get()));
     P1_.reset(new Projector1());
     {
       std::vector<LatticeFermionF> sub(l1_vectors);
-      L1_->CoarsenOperator(schurF_, sub, Coarse1_.get(), kL1CoarsenBatch, *P1_);
+      CoarsenLevel1(sub);
     }
-    P1_->ReleaseScratch();
     L1_->SetGrid(C1One_.get());
     linop1_.reset(new NonHermitianLinearOperator<Level1Op, CoarseVector1>(*L1_));
     shifted1_.reset(new ShiftedLinearOperator<CoarseVector1>(p.coarse_shift, *linop1_));
     // The level-1 operator of the solve chains, tallied (the coarsening and the level-2 vector
     // generation below use shifted1_ itself, so builds do not count).
     counted1_.reset(new ProbeMG::CountingLinearOperator<CoarseVector1>(*shifted1_, counts_->coarse));
-    const double t1 = sync();
+    const double t1 = Sync();
     MemLogStep("level-1-coarsened");
 
     // ---- level 2 near-null vectors: GCR inverse iteration on A1 + coarse_shift ------------
-    // As ProbeMG::create_subspace_gcr (quiet, zero guess), on upstream's PGCR. The level-1
-    // operator applies only on its D+1 grid, so the iteration runs at Nrhs 1 and each vector
-    // is then extracted to the D dimensional level-1 grid the coarsening takes.
     std::vector<CoarseVector1> psi;
-    psi.reserve(kNb2);
-    {
-      rng1_->SeedFixedIntegers(std::vector<int>({p.seed + 4, p.seed + 5, p.seed + 6, p.seed + 7}));
-      PGCR1 gen(p.l2_subspace_tol, p.l2_subspace_maxiter, *shifted1_, trivial1_,
-                p.l2_subspace_mmax, p.l2_subspace_nstep);
-      gen.Level(4);  // Level() renames, so it comes before Name()
-      gen.Name("L2vectors");
-      gen.SetZeroGuess(1);
-      CoarseVector1 noise(C1One_.get()), guess(C1One_.get());
-      MuteSolverLog mute;  // the PGCR's per-step lines (upstream issue 22)
-      for (int b = 0; b < kNb2; ++b) {
-        gaussian(*rng1_, noise);
-        RealD scale = std::pow(norm2(noise), -0.5);
-        noise = scale * noise;
-        for (int i = 0; i < p.l2_subspace_rounds; ++i) {
-          guess = Zero();
-          gen(noise, guess);
-          scale = std::pow(norm2(guess), -0.5);
-          noise = scale * guess;
-        }
-        psi.emplace_back(Coarse1_.get());
-        ExtractSliceFast(psi.back(), noise, 0, 0);
-      }
-    }
-    const double t2 = sync();
+    MakeLevel2Vectors(psi);
+    // GRID_MG_KEEP_LEVEL2: the raw vectors outlive the build, for the recoarsens that keep them
+    // (a copy: the coarsening below orthonormalises psi in place).
+    if (p.keep_level2) psi_kept_ = psi;
+    const double t2 = Sync();
     MemLogStep("level-2-vectors");
 
     // ---- level 2: coarsen A1 + coarse_shift (multiRHS form, batch in the rhs direction) -----
-    L1_->SetGrid(C1Batch_.get());
     L2_.reset(new Level2Op(*geom2_, Coarse2_.get()));
     P2_.reset(new Projector2());
-    L2_->CoarsenOperator(*shifted1_, C1Batch_.get(), psi, Coarse2_.get(), *P2_);
-    P2_->ReleaseScratch();
-    psi.clear();
-    L1_->SetGrid(C1One_.get());
-    L2_->SetGrid(C2One_.get());
+    CoarsenLevel2(psi);
     linop2_.reset(new NonHermitianLinearOperator<Level2Op, CoarseVector2>(*L2_));
     shifted2_.reset(new ShiftedLinearOperator<CoarseVector2>(p.coarse2_shift, *linop2_));
-    const double t3 = sync();
+    const double t3 = Sync();
     MemLogStep("level-2-coarsened");
 
     // ---- coarsest level ----------------------------------------------------------------
@@ -277,7 +249,7 @@ class UpstreamMGHierarchy {
       dense_->Import(*L2_);
       denseSolve_.reset(new MrhsDenseCCSolve<DenseBottom, CoarseVector2>(*dense_, 1));
     }
-    const double t4 = sync();
+    const double t4 = Sync();
     MemLogStep("dense-bottom");
     if (with_gcr_) {
       gcrBottom_.reset(new PGCR2(p.coarse2_tol, p.coarse2_maxiter, *shifted2_, trivial2_,
@@ -291,7 +263,7 @@ class UpstreamMGHierarchy {
     shiftedSchurF_.reset(new ShiftedLinearOperator<LatticeFermionF>(p.smoother_shift, countedSchurF_));
     if (with_dense_) MakeChain(chains_[0], *denseSolve_);
     if (with_gcr_) MakeChain(chains_[1], *gcrBottom_);
-    const double t5 = sync();
+    const double t5 = Sync();
     MemLogStep("chains");
 
     built_ = true;
@@ -301,11 +273,83 @@ class UpstreamMGHierarchy {
     times_.dense = (t4 - t3) / 1.0e6;
     times_.chains = (t5 - t4) / 1.0e6;
     times_.total = (t5 - t0) / 1.0e6;
+    times_.l2_kept = false;
     std::cout << GridLogMessage << Tag() << "build: level-1 coarsen " << times_.l1_coarsen
               << " s, level-2 vectors " << times_.l2_vectors << " s, level-2 coarsen "
               << times_.l2_coarsen << " s, dense bottom " << times_.dense << " s, chains "
               << times_.chains << " s, total " << times_.total
               << " s (level-1 vectors not included: an input)" << std::endl;
+  }
+
+  // Renew the coarse levels IN PLACE on the fine operator's current gauge field (the caller has
+  // imported it): upstream's fixed-basis rebuild, "the cheap HMC maintenance step"
+  // (PVdagMMultiGrid.h, PVdagMMultiGridCoarsening::Coarsen with RetainSubspace). No level object
+  // is made or freed: CoarsenOperator overwrites the coarse matrices in place and re-imports the
+  // basis into the same projector store, the dense bottom re-imports into its own buffers, and
+  // the GCR bottom and the chains hold only references, so they see the new operators as they
+  // are. So no new device memory reaches MPI either: the level-1 and level-2 operators exchange
+  // halos through PaddedCell's persistent buffers, and the dense setup's transfers use the
+  // process's BlockCyclicCommsBuffers (the same reasons as for a Build, branch mg-build-memory).
+  // Times() gets the split (chains = 0).
+  //   basis: a new level-1 basis (GridMGHierarchy's refresh), 2*nbasis fields on cb_; used as
+  //     scratch (CoarsenOperator block-orthonormalises it in place) and freed. Null = keep the
+  //     current basis (recoarsen): exported from the projector store, where it lives after a
+  //     build (block-orthonormal already, so the coarsening's orthonormalisation is the identity
+  //     up to rounding).
+  //   keep_level2: re-coarsen level 2 with the raw level-2 vectors of the last build (needs
+  //     params.keep_level2, which retains them); false = regenerate them as Build does (same
+  //     seed). A new level-1 basis changes the level-1 coordinates the kept vectors are written
+  //     in, so a refresh must pass false.
+  void Recoarsen(std::vector<LatticeFermionF> *basis, bool keep_level2)
+  {
+    GRID_ASSERT(built_);
+    GRID_ASSERT(!keep_level2 || (basis == nullptr && (int)psi_kept_.size() == kNb2));
+    ++actions_;
+    const double t0 = Sync();
+
+    // ---- level 1 -------------------------------------------------------------------------
+    std::vector<LatticeFermionF> exported;
+    if (basis == nullptr) {
+      exported.reserve(kNb1);
+      for (int b = 0; b < kNb1; ++b) {
+        exported.emplace_back(RBGridF_);
+        exported.back().Checkerboard() = cb_;
+      }
+      P1_->ExportFineGridVectors(exported, P1_->BLAS_V);
+      basis = &exported;
+    }
+    GRID_ASSERT((int)basis->size() == kNb1);
+    for (auto &v : *basis) GRID_ASSERT(v.Checkerboard() == cb_);
+    CoarsenLevel1(*basis);  // L1_ stays on C1One_: the single-RHS coarsening never uses it
+    const double t1 = Sync();
+    MemLogStep("level-1-coarsened");
+
+    // ---- level 2 -------------------------------------------------------------------------
+    std::vector<CoarseVector1> psi;
+    if (keep_level2) {
+      psi = psi_kept_;  // a copy: the coarsening orthonormalises psi in place
+    } else {
+      MakeLevel2Vectors(psi);
+      if (params_.keep_level2) psi_kept_ = psi;
+    }
+    const double t2 = Sync();
+    MemLogStep("level-2-vectors");
+    CoarsenLevel2(psi);
+    const double t3 = Sync();
+    MemLogStep("level-2-coarsened");
+
+    // ---- coarsest level (the GCR bottom references L2_ through shifted2_: nothing to do) ---
+    if (with_dense_) dense_->Import(*L2_);
+    const double t4 = Sync();
+    MemLogStep("dense-bottom");
+
+    times_.l1_coarsen = (t1 - t0) / 1.0e6;
+    times_.l2_vectors = (t2 - t1) / 1.0e6;
+    times_.l2_coarsen = (t3 - t2) / 1.0e6;
+    times_.dense = (t4 - t3) / 1.0e6;
+    times_.chains = 0.0;
+    times_.total = (t4 - t0) / 1.0e6;
+    times_.l2_kept = keep_level2;
   }
 
   // The fp64 preconditioner an outer MrhsPGCRNonHermitian uses (the fp64/fp32 seam).
@@ -439,6 +483,67 @@ class UpstreamMGHierarchy {
     }
   };
 
+  double Sync()
+  {
+    accelerator_barrier();
+    GridF_->Barrier();
+    return usecond();
+  }
+
+  // ---- the build steps Build and Recoarsen share ------------------------------------------
+  // Level-1 coarsening of the fp32 Schur operator into L1_ and P1_ (both made by the caller,
+  // or kept from a build). Consumes sub: CoarsenOperator block-orthonormalises it in place and
+  // imports it into P1_'s store, after which the fields are freed, then the projector scratch.
+  void CoarsenLevel1(std::vector<LatticeFermionF> &sub)
+  {
+    L1_->CoarsenOperator(schurF_, sub, Coarse1_.get(), kL1CoarsenBatch, *P1_);
+    sub.clear();
+    P1_->ReleaseScratch();
+  }
+  // Level-2 near-null vectors: GCR inverse iteration on A1 + coarse_shift. As
+  // ProbeMG::create_subspace_gcr (quiet, zero guess), on upstream's PGCR. The level-1 operator
+  // applies only on its D+1 grid, so the iteration runs at Nrhs 1 (L1_ on C1One_) and each
+  // vector is then extracted to the D dimensional level-1 grid the coarsening takes. The RNG is
+  // reseeded every time: a build is a pure function of the gauge field and the parameters.
+  void MakeLevel2Vectors(std::vector<CoarseVector1> &psi)
+  {
+    const GridMGParams &p = params_;
+    psi.clear();
+    psi.reserve(kNb2);
+    rng1_->SeedFixedIntegers(std::vector<int>({p.seed + 4, p.seed + 5, p.seed + 6, p.seed + 7}));
+    PGCR1 gen(p.l2_subspace_tol, p.l2_subspace_maxiter, *shifted1_, trivial1_, p.l2_subspace_mmax,
+              p.l2_subspace_nstep);
+    gen.Level(4);  // Level() renames, so it comes before Name()
+    gen.Name("L2vectors");
+    gen.SetZeroGuess(1);
+    CoarseVector1 noise(C1One_.get()), guess(C1One_.get());
+    MuteSolverLog mute;  // the PGCR's per-step lines (upstream issue 22)
+    for (int b = 0; b < kNb2; ++b) {
+      gaussian(*rng1_, noise);
+      RealD scale = std::pow(norm2(noise), -0.5);
+      noise = scale * noise;
+      for (int i = 0; i < p.l2_subspace_rounds; ++i) {
+        guess = Zero();
+        gen(noise, guess);
+        scale = std::pow(norm2(guess), -0.5);
+        noise = scale * guess;
+      }
+      psi.emplace_back(Coarse1_.get());
+      ExtractSliceFast(psi.back(), noise, 0, 0);
+    }
+  }
+  // Level-2 coarsening of A1 + coarse_shift into L2_ and P2_ (multiRHS form: L1_ moves to the
+  // batch grid for it), then both operators back on their Nrhs-1 solve grids. Consumes psi.
+  void CoarsenLevel2(std::vector<CoarseVector1> &psi)
+  {
+    L1_->SetGrid(C1Batch_.get());
+    L2_->CoarsenOperator(*shifted1_, C1Batch_.get(), psi, Coarse2_.get(), *P2_);
+    P2_->ReleaseScratch();
+    psi.clear();
+    L1_->SetGrid(C1One_.get());
+    L2_->SetGrid(C2One_.get());
+  }
+
   // One full solve chain on a given coarsest-level solve; every setting is GridMGParams'.
   void MakeChain(Chain &c, LinearFunction<CoarseVector2> &bottom)
   {
@@ -498,6 +603,7 @@ class UpstreamMGHierarchy {
     linop1_.reset();
     P1_.reset();
     L1_.reset();
+    psi_kept_.clear();
     built_ = false;
   }
 
@@ -511,10 +617,11 @@ class UpstreamMGHierarchy {
     return Coordinate(std::vector<int>({1, p[0], p[1], p[2], p[3]}));
   }
   std::string Tag() const { return "[UpstreamMG " + name_ + "] "; }
-  // GRID_MG_MEM_LOG=2: a device memory line after a step of Build (collective, see GridMGMemLog).
+  // GRID_MG_MEM_LOG=2: a device memory line after a step of Build or Recoarsen (collective, see
+  // GridMGMemLog), numbered by setup action (Build and Recoarsen calls).
   void MemLogStep(const char *where)
   {
-    if (params_.mem_log >= 2) GridMGMemLog(GridF_, Tag(), builds_, where, DeviceBytes());
+    if (params_.mem_log >= 2) GridMGMemLog(GridF_, Tag(), actions_, where, DeviceBytes());
   }
 
   // ---- fixed for the hierarchy's life (declared first => destroyed last) ----
@@ -553,9 +660,12 @@ class UpstreamMGHierarchy {
   std::unique_ptr<PGCR2> gcrBottom_;
   std::unique_ptr<ShiftedLinearOperator<LatticeFermionF>> shiftedSchurF_;
   Chain chains_[2];  // [Dense, GCR]
+  // GRID_MG_KEEP_LEVEL2: the raw level-2 vectors of the last build or regeneration (empty when
+  // off), re-coarsened by Recoarsen(..., keep_level2 = true). 32 vectors on the level-1 grid.
+  std::vector<CoarseVector1> psi_kept_;
 
   bool built_ = false;
-  int builds_ = 0;  // Build() calls, for the GRID_MG_MEM_LOG lines
+  int actions_ = 0;  // Build() and Recoarsen() calls, for the GRID_MG_MEM_LOG lines
   BuildTimes times_;
 };
 

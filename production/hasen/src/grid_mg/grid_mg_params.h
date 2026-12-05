@@ -116,6 +116,28 @@ struct GridMGParams {
   // still bad => GRID_ASSERT.
   RealD rsd_tol_factor = 8.0;  // GRID_MG_RSD_TOL_FACTOR
 
+  // ---- refresh modes (branch mg-refresh-modes-v2) ----
+  // Plan: __docs/2026_12_03_mg_refresh_modes_plan.md. Three ways to renew the setup on a new
+  // gauge field, by strength: recoarsen (vectors kept, coarse operators rebuilt), refresh (the
+  // level-1 vectors improved from the old ones by warm inverse iteration, then everything
+  // coarsened again), rebuild (the cold build from noise). The hard tier always rebuilds.
+  // Every default below is the behaviour without the modes (a rebuild on the soft trigger).
+  enum Action { kRecoarsen = 1, kRefresh = 2, kRebuild = 3 };  // ordered by strength
+  static const char *ActionName(int a)
+  {
+    return a == kRecoarsen ? "recoarsen" : a == kRefresh ? "refresh" : "rebuild";
+  }
+  int soft_action = kRebuild;  // GRID_MG_SOFT_ACTION  rebuild | recoarsen | refresh
+  // A soft trigger within K gauge updates of the last recoarsen escalates to refresh, within K
+  // of the last refresh to rebuild (0 = never escalate).
+  int escalate_within = 0;     // GRID_MG_ESCALATE_WITHIN
+  int refresh_rounds = 1;      // GRID_MG_REFRESH_ROUNDS  inverse-iteration rounds of a refresh
+  int recoarsen_every = 0;     // GRID_MG_RECOARSEN_EVERY recoarsen every N gauge updates (0 = off)
+  // On a recoarsen: regenerate the level-2 vectors (0) or keep them and re-coarsen level 2 with
+  // them (1, QUDA-like).
+  bool keep_level2 = false;    // GRID_MG_KEEP_LEVEL2
+  bool traj_reset = false;     // GRID_MG_TRAJ_RESET  cold rebuild at the start of every trajectory
+
   // ---- setup RNG and logging ----
   int seed = 4711;  // GRID_MG_SEED  the setup RNGs are reseeded from it at EVERY build
   // GRID_MG_VERBOSE: 0 = rebuild notices and hard-tier events only; 1 = + one line per Mpc
@@ -123,7 +145,8 @@ struct GridMGParams {
   // solvers' per-step logs (null-vector GCR, smoothers, coarse solves; very long).
   int verbose = 1;
   // GRID_MG_MEM_LOG: device memory lines (GridMGMemLog, mg_upstream_hierarchy.h), logging only.
-  // 0 = none; 1 = one line at the end of every build; 2 = + the build's sub-steps. Not part of
+  // 0 = none; 1 = one line at the end of every setup action (rebuild, recoarsen, refresh); 2 = +
+  // the action's sub-steps. Not part of
   // the recipe (Values, Recipe): it changes what is printed, never what is computed.
   int mem_log = 0;
 
@@ -176,8 +199,32 @@ struct GridMGParams {
        << coarse2_maxiter << "/" << coarse2_mmax << "/" << coarse2_nstep
        << " | outer maxiter/mmax/nstep " << outer_maxiter << "/" << outer_mmax << "/"
        << outer_nstep << " | threshold_count " << threshold_count << " rsd_tol_factor "
-       << rsd_tol_factor << " seed " << seed << " verbose " << verbose;
+       << rsd_tol_factor << " seed " << seed << " verbose " << verbose << " | soft_action "
+       << ActionName(soft_action) << " escalate_within " << escalate_within << " refresh_rounds "
+       << refresh_rounds << " recoarsen_every " << recoarsen_every << " keep_level2 "
+       << keep_level2 << " traj_reset " << traj_reset;
     return os.str();
+  }
+
+  // The refresh-mode switches set to a non-default value, as "NAME=value ..." (empty = none),
+  // for the hierarchy's banner.
+  std::string RefreshModesSet() const
+  {
+    const GridMGParams d;
+    std::ostringstream os;
+    if (soft_action != d.soft_action) os << " GRID_MG_SOFT_ACTION=" << ActionName(soft_action);
+    if (escalate_within != d.escalate_within) os << " GRID_MG_ESCALATE_WITHIN=" << escalate_within;
+    if (refresh_rounds != d.refresh_rounds) os << " GRID_MG_REFRESH_ROUNDS=" << refresh_rounds;
+    if (recoarsen_every != d.recoarsen_every) os << " GRID_MG_RECOARSEN_EVERY=" << recoarsen_every;
+    if (keep_level2 != d.keep_level2) os << " GRID_MG_KEEP_LEVEL2=" << keep_level2;
+    if (traj_reset != d.traj_reset) os << " GRID_MG_TRAJ_RESET=" << traj_reset;
+    const std::string s = os.str();
+    return s.empty() ? s : s.substr(1);
+  }
+  // A refresh can happen: the soft action is refresh, or recoarsen escalating (to refresh).
+  bool RefreshReachable() const
+  {
+    return soft_action == kRefresh || (soft_action == kRecoarsen && escalate_within > 0);
   }
 
   // The single environment reader of the grid_mg/ code.
@@ -209,15 +256,13 @@ struct GridMGParams {
       if (errno != 0 || end == v || *end != '\0') fail(name, v, "is not an integer");
       dst = (int)x;
     };
-    // No 0/1 knob at the moment (the last two went with the deprecated backend); kept for the
-    // next one, as the refresh-mode switches of branch mg-refresh-modes.
+    // The 0/1 knobs (GRID_MG_KEEP_LEVEL2, GRID_MG_TRAJ_RESET).
     auto get_bool = [&](const char *name, bool &dst) {
       int x = dst ? 1 : 0;
       get_int(name, x);
       if (x != 0 && x != 1) fail(name, std::getenv(name), "must be 0 or 1");
       dst = (x != 0);
     };
-    (void)get_bool;
     auto get_block = [&](const char *name, Coordinate &dst) {
       const char *v = std::getenv(name);
       if (!v || !*v) return;
@@ -253,7 +298,9 @@ struct GridMGParams {
         "GRID_MG_COARSE2_NSTEP",
         "GRID_MG_OUTER_MAXITER", "GRID_MG_OUTER_MMAX", "GRID_MG_OUTER_NSTEP",
         "GRID_MG_THRESHOLD_COUNT", "GRID_MG_RSD_TOL_FACTOR", "GRID_MG_SEED", "GRID_MG_VERBOSE",
-        "GRID_MG_MEM_LOG"};
+        "GRID_MG_MEM_LOG",
+        "GRID_MG_SOFT_ACTION", "GRID_MG_ESCALATE_WITHIN", "GRID_MG_REFRESH_ROUNDS",
+        "GRID_MG_RECOARSEN_EVERY", "GRID_MG_KEEP_LEVEL2", "GRID_MG_TRAJ_RESET"};
     for (char **e = environ; e && *e; ++e) {
       if (std::strncmp(*e, "GRID_MG_", 8) != 0) continue;
       const char *eq = std::strchr(*e, '=');
@@ -302,6 +349,18 @@ struct GridMGParams {
     get_int("GRID_MG_SEED", p.seed);
     get_int("GRID_MG_VERBOSE", p.verbose);
     get_int("GRID_MG_MEM_LOG", p.mem_log);
+    if (const char *v = std::getenv("GRID_MG_SOFT_ACTION"); v && *v) {
+      const std::string s(v);
+      if (s == "rebuild") p.soft_action = kRebuild;
+      else if (s == "recoarsen") p.soft_action = kRecoarsen;
+      else if (s == "refresh") p.soft_action = kRefresh;
+      else fail("GRID_MG_SOFT_ACTION", v, "must be rebuild, recoarsen or refresh");
+    }
+    get_int("GRID_MG_ESCALATE_WITHIN", p.escalate_within);
+    get_int("GRID_MG_REFRESH_ROUNDS", p.refresh_rounds);
+    get_int("GRID_MG_RECOARSEN_EVERY", p.recoarsen_every);
+    get_bool("GRID_MG_KEEP_LEVEL2", p.keep_level2);
+    get_bool("GRID_MG_TRAJ_RESET", p.traj_reset);
 
     // Sanity: values that would hang or silently misbehave.
     auto positive = [&](const char *name, long x) {
@@ -331,6 +390,12 @@ struct GridMGParams {
     positive("GRID_MG_OUTER_MMAX", p.outer_mmax);
     positive("GRID_MG_OUTER_NSTEP", p.outer_nstep);
     positive("GRID_MG_THRESHOLD_COUNT", p.threshold_count);
+    positive("GRID_MG_REFRESH_ROUNDS", p.refresh_rounds);
+    auto non_negative = [&](const char *name, long x) {
+      if (x < 0) fail(name, std::to_string(x).c_str(), "must be >= 0 (0 = off)");
+    };
+    non_negative("GRID_MG_ESCALATE_WITHIN", p.escalate_within);
+    non_negative("GRID_MG_RECOARSEN_EVERY", p.recoarsen_every);
     if (p.mem_log < 0 || p.mem_log > 2)
       fail("GRID_MG_MEM_LOG", std::to_string(p.mem_log).c_str(), "must be 0, 1 or 2");
     if (!(p.rsd_tol_factor >= 1.0))

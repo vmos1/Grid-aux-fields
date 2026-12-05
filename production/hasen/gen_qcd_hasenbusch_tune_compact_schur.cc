@@ -45,6 +45,9 @@
 //                  heatbaths) preconditioned with the exact dense coarsest-level solve; the
 //                  others use the GCR coarsest level.  Unset = rungs 0,1 (heatbath: rung 0)
 //                  where they use the multigrid; set EMPTY = none (GCR everywhere).
+//                  The multigrid's refresh modes are GRID_MG_SOFT_ACTION, _ESCALATE_WITHIN,
+//                  _REFRESH_ROUNDS, _RECOARSEN_EVERY, _KEEP_LEVEL2, _TRAJ_RESET
+//                  (src/grid_mg/grid_mg_params.h; defaults = a rebuild on the soft trigger).
 //   HASEN_GRID_MG_UPSTREAM  Retired with the second multigrid backend (2026-12-03): 1 is
 //                  accepted and does nothing, 0 exits.
 //   HASEN_GRID_MIXED_CG_RUNGS  Ratio rungs (none in HASEN_GRID_MG_RUNGS) whose deriv and
@@ -283,6 +286,21 @@ struct ForceNormObserver : public HmcObservable<LatticeGaugeField> {
     for (auto &r : refs)
       std::cout << " " << r.name << "=" << r.act->deriv_norm_average();
     std::cout << std::endl;
+  }
+};
+
+// ---------------------------------------------------------------------------
+// GridMGTrajResetObserver (GRID_MG_TRAJ_RESET=1): tells the Grid-MG hierarchy that a trajectory
+// ended, so it rebuilds cold before the next multigrid solve, the next trajectory's first (its
+// heatbath). An observable because the trajectory loop is Grid's (HybridMonteCarlo::evolve calls
+// every observable between trajectories, after the accept/reject); listed only when the switch
+// is on.
+// ---------------------------------------------------------------------------
+struct GridMGTrajResetObserver : public HmcObservable<LatticeGaugeField> {
+  GridMGHierarchy *H = nullptr;
+  void TrajectoryComplete(int, LatticeGaugeField &, GridSerialRNG &, GridParallelRNG &) override
+  {
+    if (H) H->NoteTrajectoryEnd();
   }
 };
 
@@ -2548,6 +2566,12 @@ int main(int argc, char **argv) {
   PlaquetteLogger<PeriodicGimplR> plaqLog;
   PolyakovLogger<PeriodicGimplR>  polyLog;
   std::vector<HmcObservable<LatticeGaugeField> *> Obs = {&ForceObs, &plaqLog, &polyLog};
+  // GRID_MG_TRAJ_RESET: the hierarchy's per-trajectory cold rebuild (observer above).
+  GridMGTrajResetObserver gridMGTrajReset;
+  if (GridMGH && GridMGH->Params().traj_reset) {
+    gridMGTrajReset.H = GridMGH.get();
+    Obs.push_back(&gridMGTrajReset);
+  }
   // Checkpointer runs last so the per-trajectory measurement lines land in the
   // log before the "Written ILDG Configuration" lines.
   if (Ckpt) Obs.push_back(Ckpt.get());
