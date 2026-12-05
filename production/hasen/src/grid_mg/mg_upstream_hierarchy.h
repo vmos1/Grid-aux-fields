@@ -38,7 +38,9 @@
 //
 // Lifetimes: grids are created in the constructor and outlive every level object; the coarse
 // operators hold their D+1 grid by pointer (SetGrid) and must let go before it dies, which
-// DestroyLevels() and the member order guarantee.
+// DestroyLevels() and the member order guarantee. The dense bottom is made at the first build
+// and re-imported by every later one, so that no build hands new device memory to MPI (the
+// memory a build left behind, branch mg-build-memory: DestroyLevels).
 //
 // Requires the fork's fix to MultiGeneralCoarsenedOperator::CoarsenOperator (phases carry the
 // subspace's checkerboard); without it the Odd coarsening aborts in CBFromExpression.
@@ -52,11 +54,58 @@
 #include "grid_mg_params.h"
 #include "mg_solvers.h"  // ProbeMG::CountingLinearOperator, OpCounts
 
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
 namespace Grid {
+
+// GRID_MG_MEM_LOG (GridMGParams::mem_log; logging only, default off): one line of device
+// memory at a point of a multigrid build. Collective: every rank of grid must call it (four
+// reductions). Values in MB, as rank 0's value, the maximum and the mean over ranks:
+//   used     device memory in use on the rank's GPU (cudaMemGetInfo: total - free)
+//   mm       what Grid's MemoryManager holds from the device allocator, in use or in its
+//            allocation cache (device allocator bytes minus device free bytes)
+//   outside  used - mm: the CUDA context and kernel stacks, library workspaces, the buffers Grid
+//            allocates directly (shm comms window), and memory the MPI library still maps
+// plus rank 0's MemoryManager allocation cache (part of mm) and the multigrid's resident stores
+// (UpstreamMGHierarchy::DeviceBytes, part of mm). Grid has no value-returning device memory
+// query (acceleratorMem() prints), hence the direct call.
+inline void GridMGMemLog(GridBase *grid, const std::string &tag, int build,
+                         const std::string &where, uint64_t stores)
+{
+  double used = 0.0;
+#if defined(GRID_CUDA)
+  size_t free_b = 0, total_b = 0;
+  cudaMemGetInfo(&free_b, &total_b);
+  used = (double)(total_b - free_b);
+#elif defined(GRID_HIP)
+  size_t free_b = 0, total_b = 0;
+  auto discard = hipMemGetInfo(&free_b, &total_b);
+  (void)discard;
+  used = (double)(total_b - free_b);
+#endif
+  const double MB = 1024.0 * 1024.0;
+  const double mm = (double)(MemoryManager::DeviceAllocBytes - MemoryManager::DeviceFreeBytes);
+  const double cache = (double)MemoryManager::DeviceCacheBytes();
+  const double outside = used - mm;
+  RealD used_max = used, used_sum = used, out_max = outside, out_sum = outside;
+  grid->GlobalMax(used_max);
+  grid->GlobalSum(used_sum);
+  grid->GlobalMax(out_max);
+  grid->GlobalSum(out_sum);
+  const double nranks = (double)grid->ProcessorCount();
+  // Formatted apart, so std::cout's own format state (which every later line uses) is untouched.
+  std::ostringstream os;
+  os << std::fixed << std::setprecision(0) << "MEMLOG build " << build << " " << where
+     << " used_r0 " << used / MB << " used_max " << used_max / MB << " used_mean "
+     << used_sum / nranks / MB << " outside_r0 " << outside / MB << " outside_max "
+     << out_max / MB << " outside_mean " << out_sum / nranks / MB << " mm_r0 " << mm / MB
+     << " mmcache_r0 " << cache / MB << " stores_r0 " << (double)stores / MB << " (MB)";
+  std::cout << GridLogMessage << tag << os.str() << std::endl;
+}
 
 class UpstreamMGHierarchy {
  public:
@@ -147,6 +196,7 @@ class UpstreamMGHierarchy {
     for (auto &v : l1_vectors) GRID_ASSERT(v.Checkerboard() == cb_);
     const GridMGParams &p = params_;
     DestroyLevels();
+    ++builds_;
     auto sync = [this]() -> double {
       accelerator_barrier();
       GridF_->Barrier();
@@ -169,6 +219,7 @@ class UpstreamMGHierarchy {
     // generation below use shifted1_ itself, so builds do not count).
     counted1_.reset(new ProbeMG::CountingLinearOperator<CoarseVector1>(*shifted1_, counts_->coarse));
     const double t1 = sync();
+    MemLogStep("level-1-coarsened");
 
     // ---- level 2 near-null vectors: GCR inverse iteration on A1 + coarse_shift ------------
     // As ProbeMG::create_subspace_gcr (quiet, zero guess), on upstream's PGCR. The level-1
@@ -200,6 +251,7 @@ class UpstreamMGHierarchy {
       }
     }
     const double t2 = sync();
+    MemLogStep("level-2-vectors");
 
     // ---- level 2: coarsen A1 + coarse_shift (multiRHS form, batch in the rhs direction) -----
     L1_->SetGrid(C1Batch_.get());
@@ -213,14 +265,20 @@ class UpstreamMGHierarchy {
     linop2_.reset(new NonHermitianLinearOperator<Level2Op, CoarseVector2>(*L2_));
     shifted2_.reset(new ShiftedLinearOperator<CoarseVector2>(p.coarse2_shift, *linop2_));
     const double t3 = sync();
+    MemLogStep("level-2-coarsened");
 
     // ---- coarsest level ----------------------------------------------------------------
+    // The dense bottom is made at the first build and re-imported at every later one (Import
+    // recomputes everything from the operator; its buffers are re-used as they are), so the
+    // device buffers its apply hands to MPI (the ring allgather's) keep their addresses; see
+    // DestroyLevels and BlockCyclicCommsBuffers (BlockCyclicSumma.h) for why that matters.
     if (with_dense_) {
-      dense_.reset(new DenseBottom(Coarse2_.get()));
+      if (!dense_) dense_.reset(new DenseBottom(Coarse2_.get()));
       dense_->Import(*L2_);
       denseSolve_.reset(new MrhsDenseCCSolve<DenseBottom, CoarseVector2>(*dense_, 1));
     }
     const double t4 = sync();
+    MemLogStep("dense-bottom");
     if (with_gcr_) {
       gcrBottom_.reset(new PGCR2(p.coarse2_tol, p.coarse2_maxiter, *shifted2_, trivial2_,
                                  p.coarse2_mmax, p.coarse2_nstep));
@@ -234,6 +292,7 @@ class UpstreamMGHierarchy {
     if (with_dense_) MakeChain(chains_[0], *denseSolve_);
     if (with_gcr_) MakeChain(chains_[1], *gcrBottom_);
     const double t5 = sync();
+    MemLogStep("chains");
 
     built_ = true;
     times_.l1_coarsen = (t1 - t0) / 1.0e6;
@@ -285,8 +344,9 @@ class UpstreamMGHierarchy {
     return gcr.steps;
   }
 
-  // Free every level object (coarse operators, transfers, dense bottom, chains); the grids
-  // stay. The caller's rebuild frees the old levels before it makes new near-null vectors.
+  // Free every level object (coarse operators, transfers, chains); the grids stay, and so does
+  // the dense bottom, re-imported by the next Build (DestroyLevels says why). The caller's
+  // rebuild frees the old levels before it makes new near-null vectors.
   void Release() { DestroyLevels(); }
 
   // GridLogMessage off for a scope, its previous state restored on exit.
@@ -346,6 +406,8 @@ class UpstreamMGHierarchy {
     if (L1_) b += L1_->DeviceBytes();
     if (L2_) b += L2_->DeviceBytes();
     if (dense_) b += dense_->DeviceBytes();
+    // The dense setup's persistent transfer buffers (process-wide, kept between builds).
+    if (with_dense_) b += BlockCyclicCommsBuffers::DeviceBytes();
     return b;
   }
   const BuildTimes &Times() const { return times_; }
@@ -413,12 +475,20 @@ class UpstreamMGHierarchy {
   {
     // Reverse order of creation; the coarse operators release their D+1 grids on destruction,
     // and every grid is a member declared earlier, so it is still alive here.
+    //
+    // The dense bottom (dense_) is NOT freed: the next Build re-imports into it. Its apply
+    // gathers the coarse-coarse vector through MPI from two device buffers of its own; made
+    // anew at every build, each would be new memory to the MPI library, whose on-node peers
+    // keep a CUDA IPC handle on it after the free, so the memory would not come back to the
+    // device (the rest of the dense setup's transfers use the process's persistent
+    // BlockCyclicCommsBuffers for the same reason). It holds no reference to a level object
+    // (Import takes the operator by reference and keeps nothing of it), and is freed with the
+    // hierarchy (member order: before the grids).
     chains_[1].reset();
     chains_[0].reset();
     shiftedSchurF_.reset();
     gcrBottom_.reset();
     denseSolve_.reset();
-    dense_.reset();
     shifted2_.reset();
     linop2_.reset();
     P2_.reset();
@@ -441,6 +511,11 @@ class UpstreamMGHierarchy {
     return Coordinate(std::vector<int>({1, p[0], p[1], p[2], p[3]}));
   }
   std::string Tag() const { return "[UpstreamMG " + name_ + "] "; }
+  // GRID_MG_MEM_LOG=2: a device memory line after a step of Build (collective, see GridMGMemLog).
+  void MemLogStep(const char *where)
+  {
+    if (params_.mem_log >= 2) GridMGMemLog(GridF_, Tag(), builds_, where, DeviceBytes());
+  }
 
   // ---- fixed for the hierarchy's life (declared first => destroyed last) ----
   LinearOperatorBase<LatticeFermionF> &schurF_;
@@ -480,6 +555,7 @@ class UpstreamMGHierarchy {
   Chain chains_[2];  // [Dense, GCR]
 
   bool built_ = false;
+  int builds_ = 0;  // Build() calls, for the GRID_MG_MEM_LOG lines
   BuildTimes times_;
 };
 

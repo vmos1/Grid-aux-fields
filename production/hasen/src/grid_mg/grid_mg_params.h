@@ -122,6 +122,10 @@ struct GridMGParams {
   // solve and the setup timing split; 2 = + the outer GCR's per-step log; 3 = + the inner
   // solvers' per-step logs (null-vector GCR, smoothers, coarse solves; very long).
   int verbose = 1;
+  // GRID_MG_MEM_LOG: device memory lines (GridMGMemLog, mg_upstream_hierarchy.h), logging only.
+  // 0 = none; 1 = one line at the end of every build; 2 = + the build's sub-steps. Not part of
+  // the recipe (Values, Recipe): it changes what is printed, never what is computed.
+  int mem_log = 0;
 
   GridMGParams()
       : block(std::vector<int>({4, 4, 4, 4})), block2(std::vector<int>({2, 3, 3, 3}))
@@ -248,7 +252,8 @@ struct GridMGParams {
         "GRID_MG_COARSE2_TOL", "GRID_MG_COARSE2_MAXITER", "GRID_MG_COARSE2_MMAX",
         "GRID_MG_COARSE2_NSTEP",
         "GRID_MG_OUTER_MAXITER", "GRID_MG_OUTER_MMAX", "GRID_MG_OUTER_NSTEP",
-        "GRID_MG_THRESHOLD_COUNT", "GRID_MG_RSD_TOL_FACTOR", "GRID_MG_SEED", "GRID_MG_VERBOSE"};
+        "GRID_MG_THRESHOLD_COUNT", "GRID_MG_RSD_TOL_FACTOR", "GRID_MG_SEED", "GRID_MG_VERBOSE",
+        "GRID_MG_MEM_LOG"};
     for (char **e = environ; e && *e; ++e) {
       if (std::strncmp(*e, "GRID_MG_", 8) != 0) continue;
       const char *eq = std::strchr(*e, '=');
@@ -296,6 +301,7 @@ struct GridMGParams {
     get_real("GRID_MG_RSD_TOL_FACTOR", p.rsd_tol_factor);
     get_int("GRID_MG_SEED", p.seed);
     get_int("GRID_MG_VERBOSE", p.verbose);
+    get_int("GRID_MG_MEM_LOG", p.mem_log);
 
     // Sanity: values that would hang or silently misbehave.
     auto positive = [&](const char *name, long x) {
@@ -325,6 +331,8 @@ struct GridMGParams {
     positive("GRID_MG_OUTER_MMAX", p.outer_mmax);
     positive("GRID_MG_OUTER_NSTEP", p.outer_nstep);
     positive("GRID_MG_THRESHOLD_COUNT", p.threshold_count);
+    if (p.mem_log < 0 || p.mem_log > 2)
+      fail("GRID_MG_MEM_LOG", std::to_string(p.mem_log).c_str(), "must be 0, 1 or 2");
     if (!(p.rsd_tol_factor >= 1.0))
       fail("GRID_MG_RSD_TOL_FACTOR", std::to_string(p.rsd_tol_factor).c_str(), "must be >= 1");
     if (p.block[0] % 2 != 0)

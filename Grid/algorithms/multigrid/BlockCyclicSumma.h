@@ -122,6 +122,55 @@ public:
   }
 };
 
+///////////////////////////////////////////////////////////////////////////////
+// BlockCyclicCommsBuffers: the device buffers that every point-to-point
+// transfer of the distributed inverse is made from -- the redistributions
+// (BlockCyclicRedistribute), the SUMMA rings, and the big-leaf gather and
+// scatter (BlockCyclicSchurInverse).  One pair for the whole process,
+// grow-only, never freed.
+//
+// A device buffer handed to SendToRecvFrom becomes known to the MPI library:
+// the on-node peers open a CUDA/HIP IPC handle on it (Cray MPICH keeps up to
+// MPICH_GPU_IPC_CACHE_MAX_SIZE of them per process, 50 by default) and the
+// NIC registers it for off-node peers.  Freed while a peer still holds it,
+// its memory is not returned to the device until the library drops the
+// handle, which a buffer never used again is only by eviction.  Made per
+// inverse, as these buffers were, every dense coarsest-level setup thus left
+// its transfer buffers behind: an HMC multigrid that rebuilds it at every
+// gauge update lost about 0.5 GB per GPU per rebuild at 48^3x96 on 16 GPUs,
+// outside Grid's MemoryManager (whose counts did not move), until cudaMalloc
+// failed.  Kept, the same two allocations serve every inverse of the process
+// after its first: the addresses MPI sees never change (the reason
+// BlockCyclicSumma already kept its ring buffers across Multiply calls, and
+// PaddedCell keeps its exchange buffers).
+//
+// The users never hold them at the same time: the redistributions run before
+// and after BlockCyclicSchurInverse::Invert, a SUMMA ring buffer is packed
+// afresh in every Multiply, and a big leaf runs between Multiplies.  The
+// contents of a buffer do not survive a call of another user, nor a growth.
+///////////////////////////////////////////////////////////////////////////////
+class BlockCyclicCommsBuffers
+{
+public:
+  static deviceVector<DenseInverseScalar> &Buffer(int i)
+  {
+    static deviceVector<DenseInverseScalar> buf[2];
+    GRID_ASSERT( (i==0) || (i==1) );
+    return buf[i];
+  }
+  // Buffer i holding at least n elements (grown if needed, never shrunk).
+  static deviceVector<DenseInverseScalar> &Reserve(int i, uint64_t n)
+  {
+    deviceVector<DenseInverseScalar> &b = Buffer(i);
+    if ( b.size() < n ) b.resize(n);
+    return b;
+  }
+  static uint64_t DeviceBytes(void)
+  {
+    return (uint64_t)(Buffer(0).capacity()+Buffer(1).capacity())*sizeof(DenseInverseScalar);
+  }
+};
+
 class BlockCyclicSumma
 {
 public:
@@ -138,9 +187,9 @@ public:
   // GPU-direct RDMA registration cache keyed on address then re-registers
   // per message: measured 1.26 GB/s/rank on 13 MB ring messages (production,
   // GRID_ALLOC_NCACHE_LARGE=64) against 62 s total for the same inverse when
-  // hipMalloc returned a stable address.
-  deviceVector<DenseInverseScalar> Abuf;
-  deviceVector<DenseInverseScalar> Bbuf;
+  // hipMalloc returned a stable address.  They are the process's pair of
+  // BlockCyclicCommsBuffers (A ring: 0, B ring: 1), so they also outlive this
+  // object: a member pair was new memory to MPI at every inverse.
   double   tAlloc=0, tPack=0, tRingA=0, tRingB=0, tGemm=0;
   uint64_t bytesRing=0, nRingMsg=0, nMultiply=0, nGemm=0;
   // Per-message-size histogram (bucket = floor(log2 bytes)): count, bytes,
@@ -216,8 +265,8 @@ public:
     const uint64_t slotB  = (uint64_t)S*slotB1;
     nMultiply++;
     tAlloc -= usecond();
-    if ( Abuf.size() < std::max<uint64_t>(slotA*Pc,1) ) Abuf.resize( std::max<uint64_t>(slotA*Pc,1) );
-    if ( Bbuf.size() < std::max<uint64_t>(slotB*Pr,1) ) Bbuf.resize( std::max<uint64_t>(slotB*Pr,1) );
+    deviceVector<DenseInverseScalar> &Abuf = BlockCyclicCommsBuffers::Reserve(0, std::max<uint64_t>(slotA*Pc,1));
+    deviceVector<DenseInverseScalar> &Bbuf = BlockCyclicCommsBuffers::Reserve(1, std::max<uint64_t>(slotB*Pr,1));
     tAlloc += usecond();
 
     deviceVector<DenseInverseScalar *> ap(1), bp(1), cp(1);

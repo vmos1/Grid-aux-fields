@@ -231,8 +231,12 @@ class GridMGHierarchy {
                                                       : std::string("explicit");
     build_reason_.clear();
 
+    // GRID_MG_MEM_LOG=2: before and after the previous levels are freed (build #k's "start"
+    // against build #k-1's "end" is what the solves in between left behind).
+    if (p.mem_log >= 2) MemLog(builds_ + 1, "start");
     DestroyLevels();
     ++builds_;
+    if (p.mem_log >= 2) MemLog(builds_, "released");
     auto sync = [this]() -> double {
       accelerator_barrier();
       GridF_->Barrier();
@@ -259,6 +263,7 @@ class GridMGHierarchy {
     }
     for (int b = 0; b < 2 * kNbasis; ++b) GRID_ASSERT(UV_->subspace[b].Checkerboard() == cb_);
     const double t1 = sync();
+    if (p.mem_log >= 2) MemLog(builds_, "level-1-vectors");
 
     // ---- every coarser level: upstream's classes from these vectors ----------------------
     upstream_->Build(UV_->subspace);
@@ -276,6 +281,7 @@ class GridMGHierarchy {
               << bt.l1_coarsen << ", level-2 vectors " << bt.l2_vectors << ", level-2 coarsen "
               << bt.l2_coarsen << ", dense bottom " << bt.dense << ", chains " << bt.chains
               << "), total " << last_setup_s_ << " s" << std::endl;
+    if (p.mem_log >= 1) MemLog(builds_, "end");
   }
 
   // ---- interface used by GridMGSchurSolver -------------------------------------------------
@@ -315,6 +321,11 @@ class GridMGHierarchy {
 
  private:
   std::string Tag() const { return "[GridMG " + name_ + "] "; }
+  // GRID_MG_MEM_LOG: one device memory line (collective over GridF_'s ranks, see GridMGMemLog).
+  void MemLog(int build, const char *where)
+  {
+    GridMGMemLog(GridF_, Tag(), build, where, upstream_ ? upstream_->DeviceBytes() : 0);
+  }
 
   // The M2 SetGauge body: fp64 U -> persistent fp32 UmuF_ -> import into opF_; ++generation.
   void ImportGaugeF(const LatticeGaugeField &U)
