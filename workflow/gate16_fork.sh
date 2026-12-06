@@ -7,6 +7,9 @@
 #   mg     MG on rungs 0,1 + MG heatbaths 0,1 (16^3 needs --mpi 1.1.2.2 and
 #          GRID_MG_BLOCK2=2.2.1.3): fork binary and _stock_m8 back to back, same
 #          environment; expected bit-identical, accepted at forces 1e-6, dH 1e-5 rel.
+#          The fork arm runs the multigrid setup cadence m8 has (A: GRID_MG_SOFT_ACTION=rebuild
+#          GRID_MG_TRAJ_RESET=0), not the fork's RF default; m8 gets neither name (it would
+#          reject them as unknown).
 #   tests  the four standalone helper tests (TEST RESULT: PASS each).
 #   all    a1, mg, tests
 # Usage:  SLURM_JOB_ID=<id> bash gate16_fork.sh {a1|mg|tests|all}
@@ -67,7 +70,13 @@ phase_a1() {
 
 phase_mg() {
   local mgenv="HASEN_GRID_MG_RUNGS=0,1 HASEN_GRID_MG_HEATBATH_RUNGS=0,1 GRID_MG_BLOCK2=2.2.1.3 MPI_GEOM=1.1.2.2"
-  run_smoke "$FORK_BIN" fork_gate16_mg $mgenv
+  # A fork binary older than the refresh modes (f7ea8b6e) has no GRID_MG_TRAJ_RESET, already runs
+  # A, and would reject the two names.
+  local forkA=""
+  if [ "$(grep -c -a -F GRID_MG_TRAJ_RESET "$FORK_BIN" || true)" -gt 0 ]; then
+    forkA="GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0"
+  fi
+  run_smoke "$FORK_BIN" fork_gate16_mg $mgenv $forkA
   run_smoke "$M8_BIN" m8_gate16_mg $mgenv
   compare_logs mg "$RUNS_DIR/${DATE_TAG}_m8_gate16_mg/hmc.log" "$RUNS_DIR/${DATE_TAG}_fork_gate16_mg/hmc.log" --tol-force 1e-6 --tol-dh 1e-5 --tol-plaq 1e-8
 }

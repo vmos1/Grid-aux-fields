@@ -120,8 +120,9 @@ struct GridMGParams {
   int outer_nstep = 6;       // GRID_MG_OUTER_NSTEP    (OUTER_NSTEP)
 
   // ---- rebuild cadence (the hybrid's two tiers) ----
-  // Soft: an Mpc solve needing >= threshold_count outer iterations marks a rebuild pending,
-  // executed at the hierarchy's next SetGauge.
+  // Soft: an Mpc solve needing >= threshold_count outer iterations marks the soft action
+  // (GRID_MG_SOFT_ACTION below, a warm refresh by default) pending, executed at the
+  // hierarchy's next SetGauge.
   int threshold_count = 64;    // GRID_MG_THRESHOLD_COUNT
   // Hard: a true relative residual > rsd_tol_factor * tol rebuilds at once and re-solves once;
   // still bad => GRID_ASSERT.
@@ -132,14 +133,20 @@ struct GridMGParams {
   // gauge field, by strength: recoarsen (vectors kept, coarse operators rebuilt), refresh (the
   // level-1 vectors improved from the old ones by warm inverse iteration, then everything
   // coarsened again), rebuild (the cold build from noise). The hard tier always rebuilds.
-  // Every default below is the behaviour without the modes (a rebuild on the soft trigger).
+  // Default since branch mg-rf-default (2026-12-05) is RF: a refresh on the soft trigger
+  // (soft_action) and a cold rebuild at the start of every trajectory (traj_reset); at 48^3 it
+  // took 9.8% less time per trajectory than A, with the same physics, and passed the
+  // reversibility test. A, the behaviour without the modes and the default until then (a
+  // rebuild on the soft trigger, the setup carried from one trajectory to the next), is
+  // GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0. The other defaults below are the
+  // behaviour without the modes.
   enum Action { kRecoarsen = 1, kRefresh = 2, kRebuild = 3 };  // ordered by strength
   static const char *ActionName(int a)
   {
     return a == kRecoarsen ? "recoarsen" : a == kRefresh ? "refresh" : "rebuild";
   }
   static const char *StencilName(int hops) { return hops == 1 ? "nearest" : "exact"; }
-  int soft_action = kRebuild;  // GRID_MG_SOFT_ACTION  rebuild | recoarsen | refresh
+  int soft_action = kRefresh;  // GRID_MG_SOFT_ACTION  refresh (default) | rebuild | recoarsen
   // A soft trigger within K gauge updates of the last recoarsen escalates to refresh, within K
   // of the last refresh to rebuild (0 = never escalate).
   int escalate_within = 0;     // GRID_MG_ESCALATE_WITHIN
@@ -148,7 +155,10 @@ struct GridMGParams {
   // On a recoarsen: regenerate the level-2 vectors (0) or keep them and re-coarsen level 2 with
   // them (1, QUDA-like).
   bool keep_level2 = false;    // GRID_MG_KEEP_LEVEL2
-  bool traj_reset = false;     // GRID_MG_TRAJ_RESET  cold rebuild at the start of every trajectory
+  // Cold rebuild at the start of every trajectory. It acts only where the program reports the
+  // end of a trajectory (GridMGHierarchy::NoteTrajectoryEnd: the HMC driver's observer and its
+  // reversibility turning point); elsewhere (test_grid_mg_odd, FORCES_ONLY) it does nothing.
+  bool traj_reset = true;      // GRID_MG_TRAJ_RESET  1 (default) | 0
 
   // ---- setup RNG and logging ----
   int seed = 4711;  // GRID_MG_SEED  the setup RNGs are reseeded from it at EVERY build
@@ -180,7 +190,9 @@ struct GridMGParams {
   }
 
   // Which recipe the effective values are: the GMG3 defaults, best2 (GMG3 with the 8-step fine
-  // smoother), or anything else. GRID_MG_VERBOSE is logging, not recipe, and is ignored.
+  // smoother), or anything else. GRID_MG_VERBOSE is logging, not recipe, and is ignored. The
+  // refresh-mode switches are part of the values, so an A run (GRID_MG_SOFT_ACTION=rebuild
+  // GRID_MG_TRAJ_RESET=0) is "custom".
   std::string Recipe() const
   {
     GridMGParams d;
@@ -227,7 +239,8 @@ struct GridMGParams {
   }
 
   // The refresh-mode switches set to a non-default value, as "NAME=value ..." (empty = none),
-  // for the hierarchy's banner.
+  // for the hierarchy's banner: nothing for the RF default, "GRID_MG_SOFT_ACTION=rebuild
+  // GRID_MG_TRAJ_RESET=0" for A.
   std::string RefreshModesSet() const
   {
     const GridMGParams d;

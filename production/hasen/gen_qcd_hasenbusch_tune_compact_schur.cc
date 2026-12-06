@@ -47,7 +47,10 @@
 //                  where they use the multigrid; set EMPTY = none (GCR everywhere).
 //                  The multigrid's refresh modes are GRID_MG_SOFT_ACTION, _ESCALATE_WITHIN,
 //                  _REFRESH_ROUNDS, _RECOARSEN_EVERY, _KEEP_LEVEL2, _TRAJ_RESET
-//                  (src/grid_mg/grid_mg_params.h; defaults = a rebuild on the soft trigger).
+//                  (src/grid_mg/grid_mg_params.h). Defaults = RF since 2026-12-05: a warm
+//                  refresh on the soft trigger and a cold rebuild at the start of every
+//                  trajectory. GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0 = A, the
+//                  former default (a rebuild on the soft trigger, setup kept across trajectories).
 //   HASEN_GRID_MG_UPSTREAM  Retired with the second multigrid backend (2026-12-03): 1 is
 //                  accepted and does nothing, 0 exits.
 //   HASEN_GRID_MIXED_CG_RUNGS  Ratio rungs (none in HASEN_GRID_MG_RUNGS) whose deriv and
@@ -293,11 +296,11 @@ struct ForceNormObserver : public HmcObservable<LatticeGaugeField> {
 };
 
 // ---------------------------------------------------------------------------
-// GridMGTrajResetObserver (GRID_MG_TRAJ_RESET=1): tells the Grid-MG hierarchy that a trajectory
-// ended, so it rebuilds cold before the next multigrid solve, the next trajectory's first (its
-// heatbath). An observable because the trajectory loop is Grid's (HybridMonteCarlo::evolve calls
-// every observable between trajectories, after the accept/reject); listed only when the switch
-// is on.
+// GridMGTrajResetObserver (GRID_MG_TRAJ_RESET=1, the default): tells the Grid-MG hierarchy that a
+// trajectory ended, so it rebuilds cold before the next multigrid solve, the next trajectory's
+// first (its heatbath). An observable because the trajectory loop is Grid's
+// (HybridMonteCarlo::evolve calls every observable between trajectories, after the
+// accept/reject); listed only when the switch is on.
 // ---------------------------------------------------------------------------
 struct GridMGTrajResetObserver : public HmcObservable<LatticeGaugeField> {
   GridMGHierarchy *H = nullptr;
@@ -2587,11 +2590,12 @@ int main(int argc, char **argv) {
   // [Reversibility] line per trajectory, and continues the chain from the forward leg after the
   // stock accept/reject.  The backward leg is a new trajectory for the Grid-MG setup: at the
   // turning point the hierarchy is told that a trajectory ended (NoteTrajectoryEnd, as the
-  // GRID_MG_TRAJ_RESET observer does between trajectories), so with GRID_MG_TRAJ_RESET=1 the
-  // backward leg starts with a cold rebuild and without it the setup carries over.
-  // HASEN_GRID_REVERSIBILITY_MG_REBUILD=1 also marks the hierarchy for a soft-tier action at the
-  // turning point (a deliberately history-dependent force).  Unset, empty or 0 = HMC.evolve(),
-  // unchanged.
+  // GRID_MG_TRAJ_RESET observer does between trajectories), so with GRID_MG_TRAJ_RESET=1 (the
+  // default) the backward leg starts with a cold rebuild and with GRID_MG_TRAJ_RESET=0 the setup
+  // carries over.  HASEN_GRID_REVERSIBILITY_MG_REBUILD=1 also marks the hierarchy for a soft-tier
+  // action at the turning point (a deliberately history-dependent force); with
+  // GRID_MG_TRAJ_RESET=1 that cold rebuild consumes it, so it acts only with
+  // GRID_MG_TRAJ_RESET=0.  Unset, empty or 0 = HMC.evolve(), unchanged.
   const HmcReversibilitySwitches rev = HmcReversibilitySwitches::FromEnv();
   HmcReversibilityHooks rev_hooks;
   if (rev.mg_rebuild && !GridMGH) {
@@ -2603,16 +2607,20 @@ int main(int argc, char **argv) {
     GridMGHierarchy *H = GridMGH.get();
     const bool mg_rebuild = rev.mg_rebuild;
     rev_hooks.turning_point = [H, mg_rebuild]() {
-      H->NoteTrajectoryEnd();  // a no-op without GRID_MG_TRAJ_RESET
+      H->NoteTrajectoryEnd();  // a no-op with GRID_MG_TRAJ_RESET=0
       if (mg_rebuild) H->NotePendingRebuild();
     };
     rev_hooks.turning_desc =
         std::string("end of a trajectory for the multigrid setup: ") +
         (H->Params().traj_reset
              ? "GRID_MG_TRAJ_RESET=1, the backward leg's first solve builds cold"
-             : "no GRID_MG_TRAJ_RESET, the setup carries over (a pending soft trigger runs at the "
+             : "GRID_MG_TRAJ_RESET=0, the setup carries over (a pending soft trigger runs at the "
                "backward leg's first gauge import)") +
-        (mg_rebuild ? "; HASEN_GRID_REVERSIBILITY_MG_REBUILD=1: a soft-tier action requested" : "");
+        (mg_rebuild ? (H->Params().traj_reset
+                           ? "; HASEN_GRID_REVERSIBILITY_MG_REBUILD=1: a soft-tier action requested, "
+                             "consumed by that cold build"
+                           : "; HASEN_GRID_REVERSIBILITY_MG_REBUILD=1: a soft-tier action requested")
+                    : "");
     rev_hooks.mg_state = [H]() {
       std::ostringstream os;
       os << "multigrid builds " << H->Builds() << " recoarsens " << H->Recoarsens()

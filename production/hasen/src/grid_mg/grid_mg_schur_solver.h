@@ -19,7 +19,7 @@
 // solve one extra linop.Op gives the true relative residual |Mpc x - b| / |b|, which is logged
 // and drives the two rebuild tiers:
 //   soft  outer iterations >= threshold_count  => H.NotePendingRebuild() (next SetGauge; the
-//         action is GRID_MG_SOFT_ACTION, a rebuild by default, see grid_mg_hierarchy.h)
+//         action is GRID_MG_SOFT_ACTION, a warm refresh by default, see grid_mg_hierarchy.h)
 //   hard  true residual > rsd_tol_factor * tol  => H.ForceRebuildNow(), re-solve once,
 //         GRID_ASSERT if still above the factor (always a cold rebuild).
 // Spec: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md §1 and §2 item 6.

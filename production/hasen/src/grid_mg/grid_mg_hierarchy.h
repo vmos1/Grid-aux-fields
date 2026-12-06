@@ -39,16 +39,20 @@
 // __docs/2026_12_03_mg_refresh_modes_plan.md). The solver calls Prepare() before every solve; it
 // runs whichever setup action is due:
 //   rebuild    Build(), the cold build above: first solve, hard tier (always), GRID_MG_TRAJ_RESET
-//              (NoteTrajectoryEnd, from a driver observable), or the soft tier by default;
+//              (NoteTrajectoryEnd, from a driver observable; on by default), or the soft tier
+//              with GRID_MG_SOFT_ACTION=rebuild;
 //   recoarsen  Recoarsen(): the level-1 basis kept, the coarse operators renewed in place from
 //              the current gauge field (UpstreamMGHierarchy::Recoarsen); the soft tier's action
 //              with GRID_MG_SOFT_ACTION=recoarsen, or every GRID_MG_RECOARSEN_EVERY gauge updates;
 //   refresh    Refresh(): the raw level-1 vectors (raw1_, kept only when a refresh can happen)
-//              improved by GRID_MG_REFRESH_ROUNDS warm rounds, then renewed in place as above.
+//              improved by GRID_MG_REFRESH_ROUNDS warm rounds, then renewed in place as above;
+//              the soft tier's action by default.
 // The soft tier escalates one step when its trigger comes within GRID_MG_ESCALATE_WITHIN gauge
 // updates of a weaker action (SoftAction). Each action logs one line ("build #", "recoarsen #",
 // "refresh #") with its cost split, and a GRID_MG_MEM_LOG line at its end, numbered by setup
-// action. All switches at their defaults = the code path without the modes.
+// action. The defaults are RF (branch mg-rf-default, 2026-12-05): refresh on the soft trigger,
+// cold rebuild at every trajectory start. GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0, the
+// other switches at their defaults, is A = the code path without the modes.
 //
 // The multigrid this class used to build itself on Grid's deprecated classes
 // (DeprecatedGeneralCoarsenedMatrix with the probe's FlexibleGCR / MGPreconditioner chain, the
@@ -338,9 +342,10 @@ class GridMGHierarchy {
   // ---- interface used by GridMGSchurSolver -------------------------------------------------
   // Before every solve: run the setup action that is due, if any. A cold build when there is
   // no hierarchy or one is due (first solve, GRID_MG_TRAJ_RESET); else the soft tier's action
-  // (SoftAction); else a scheduled recoarsen (GRID_MG_RECOARSEN_EVERY). With every refresh
-  // switch at its default this is the former `if (!Built() || NeedsBuild()) Build();`: a soft
-  // trigger is then a rebuild at the first solve after the next SetGauge, as before.
+  // (SoftAction); else a scheduled recoarsen (GRID_MG_RECOARSEN_EVERY). With
+  // GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0 (A) and the other refresh switches at their
+  // defaults this is the former `if (!Built() || NeedsBuild()) Build();`: a soft trigger is then
+  // a rebuild at the first solve after the next SetGauge, as before.
   void Prepare()
   {
     // GRID_MG_DIAG_HMC: the state of opF before and after the action that is due.
@@ -403,7 +408,7 @@ class GridMGHierarchy {
     for (auto &x : m) x /= (RealD)kNbasis;
     return m;
   }
-  // Soft tier: a setup action at the next SetGauge, GRID_MG_SOFT_ACTION (default rebuild),
+  // Soft tier: a setup action at the next SetGauge, GRID_MG_SOFT_ACTION (default refresh),
   // escalated or not when it runs (SoftAction). The trigger's generation is what
   // GRID_MG_ESCALATE_WITHIN measures from.
   void NotePendingRebuild()
@@ -419,7 +424,8 @@ class GridMGHierarchy {
   // GRID_MG_TRAJ_RESET (Chroma's per-trajectory setup): the driver calls this when a
   // trajectory ends (an HMC observable), so the next solve, the next trajectory's first (its
   // heatbath, or its first action solve), builds cold on the gauge field that solve sees.
-  // No-op with the switch off.
+  // On by default; a no-op with GRID_MG_TRAJ_RESET=0. A program that never calls it (the
+  // standalone test, FORCES_ONLY) gets no trajectory reset, only the soft tier.
   void NoteTrajectoryEnd()
   {
     if (!params_.traj_reset || !built_) return;
@@ -617,7 +623,7 @@ class GridMGHierarchy {
     ImportGaugeDispatch(opF_, UmuF_);
     ++generation_;
     if (!built_) needs_build_ = true;
-    if (rebuild_pending_) soft_due_ = true;  // Prepare: the soft action (a rebuild by default)
+    if (rebuild_pending_) soft_due_ = true;  // Prepare: the soft action (a refresh by default)
     if (built_ && params_.recoarsen_every > 0 &&
         generation_ - last_action_gen_ >= params_.recoarsen_every)
       recoarsen_due_ = true;
