@@ -20,11 +20,12 @@
 // The backward leg as a new trajectory (branch hmc-reversibility-v2): the multigrid setup's
 // history is what the test measures, so at the turning point the driver's hook does to the
 // hierarchy what the end of a trajectory does in a chain, GridMGHierarchy::NoteTrajectoryEnd
-// (the GridMGTrajResetObserver's call). With GRID_MG_TRAJ_RESET=1 (RF, C) the backward leg's first
-// multigrid solve, its first force at U1, therefore builds cold, as the next trajectory's first
-// solve would at U1 in a chain; without it (A) the setup carries over as A's does from one
-// trajectory to the next, a pending soft trigger included (executed at the backward leg's first
-// gauge import, as at the next trajectory's). The log shows every setup action of both legs
+// (the GridMGTrajResetObserver's call). With GRID_MG_TRAJ_RESET=1 (the default since branch
+// mg-rf-default; RF, C) the backward leg's first multigrid solve, its first force at U1,
+// therefore builds cold, as the next trajectory's first solve would at U1 in a chain; with
+// GRID_MG_TRAJ_RESET=0 (A) the setup carries over as A's does from one trajectory to the next, a
+// pending soft trigger included (executed at the backward leg's first gauge import, as at the
+// next trajectory's). The log shows every setup action of both legs
 // (the hierarchy's "build #", "recoarsen #", "refresh #" lines, between the [Reversibility]
 // markers), and the hierarchy's counts at the start of the forward leg, at the turning point and
 // at the end of the backward leg. The forward leg is exactly a trajectory of a run without the
@@ -40,10 +41,13 @@
 // (integrate ends with a reunitarisation after its last set_Field).
 //
 // HASEN_GRID_REVERSIBILITY_MG_REBUILD=1 (needs the Grid-MG hierarchy): at the turning point the
-// driver's hook also marks the hierarchy for a soft-tier action (a rebuild with the default
-// GRID_MG_SOFT_ACTION, executed at the next gauge import, the backward leg's first force), so the
-// backward leg runs on a setup made at U1 while the forward leg ran on the one built at U0: a
-// deliberately history-dependent force, to show the test sees it.
+// driver's hook also marks the hierarchy for a soft-tier action (GRID_MG_SOFT_ACTION: a rebuild
+// with =rebuild, a warm refresh by default; executed at the next gauge import, the backward
+// leg's first force), so the backward leg runs on a setup made at U1 while the forward leg ran
+// on the one built at U0: a deliberately history-dependent force, to show the test sees it.
+// With GRID_MG_TRAJ_RESET=1 (the default) the turning point's cold rebuild consumes that action,
+// so the switch acts only with GRID_MG_TRAJ_RESET=0 (A: GRID_MG_SOFT_ACTION=rebuild
+// GRID_MG_TRAJ_RESET=0).
 //
 // Quantities (Chroma names, lcm_hmc.h reverseCheckMetrics and abs_hmc.h):
 //   dU = U2 - U0, dP = (-P2) - P0 (momenta flipped back, as Chroma does), per link (x, mu),
