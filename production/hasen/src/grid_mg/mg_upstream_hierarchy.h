@@ -179,8 +179,10 @@ class UpstreamMGHierarchy {
     C1One_.reset(new GridCartesian(Mrhs(c1, 1), Ones5(), Mpi5(procs)));
     C2One_.reset(new GridCartesian(Mrhs(c2, 1), Ones5(), Mpi5(procs)));
     C1Batch_.reset(new GridCartesian(Mrhs(c1, kL2CoarsenBatch), Ones5(), Mpi5(procs)));
-    geom1_.reset(new NearestStencilGeometry4D(Coarse1_.get()));
-    geom2_.reset(new NearestStencilGeometry4D(Coarse2_.get()));
+    // GRID_MG_STENCIL / GRID_MG_STENCIL2 (grid_mg_params.h): hops 1 = NearestStencilGeometry4D's
+    // geometry exactly (9 points, the default), hops 2 = NextToNearestStencilGeometry4D's (33).
+    geom1_.reset(new NonLocalStencilGeometry4D(Coarse1_.get(), params_.stencil1_hops));
+    geom2_.reset(new NonLocalStencilGeometry4D(Coarse2_.get(), params_.stencil2_hops));
     rng1_.reset(new GridParallelRNG(C1One_.get()));
     std::cout << GridLogMessage << Tag() << "cb " << (cb_ == Odd ? "Odd" : "Even")
               << " | level-1 " << GridMGParams::CoordinateString(c1) << " (npoint "
@@ -403,7 +405,7 @@ class UpstreamMGHierarchy {
   // ---- diagnostics -------------------------------------------------------------------------
   // Level-1 Galerkin defect ||A1 x - P^dag Mpc P x|| / ||A1 x|| on a random coarse vector,
   // through the transfer the solve uses. At hops 1 the 9-point stencil cannot hold the 2-hop
-  // Mpc, so this is of order 5e-2, not rounding.
+  // Mpc, so this is of order 5e-2, not rounding; with GRID_MG_STENCIL=exact (33 points) it is.
   RealD CertifyLevel1()
   {
     GRID_ASSERT(built_);
@@ -423,8 +425,8 @@ class UpstreamMGHierarchy {
     d = Acx - PtAPx;
     return std::sqrt(norm2(d) / norm2(Acx));
   }
-  // Level-2 Galerkin defect against A1 + coarse_shift (what level 2 coarsened). Level 1 is
-  // 9-point, so a 9-point level 2 is exact: expect fp32 rounding.
+  // Level-2 Galerkin defect against A1 + coarse_shift (what level 2 coarsened). Exact (fp32
+  // rounding) when level 2's stencil is at least level 1's (9 on 9, 33 on 33 points).
   RealD CertifyLevel2()
   {
     GRID_ASSERT(built_);
@@ -440,6 +442,132 @@ class UpstreamMGHierarchy {
     CoarseVector2 d(C2One_.get());
     d = Acx - PtAPx;
     return std::sqrt(norm2(d) / norm2(Acx));
+  }
+  // ---- diagnostics of the recoarsen path (test_grid_mg_odd --recoarsen-check; read only) ----
+  // The level-1 and level-2 operators and the dense bottom applied to fixed random vectors: the
+  // test keeps a snapshot after a build and compares after a Recoarsen on the same gauge field.
+  CoarseVector1 DiagL1Action()
+  {
+    GRID_ASSERT(built_);
+    CoarseVector1 x(C1One_.get()), y(C1One_.get());
+    GridParallelRNG cRNG(C1One_.get());
+    cRNG.SeedFixedIntegers(std::vector<int>({41, 42, 43, 44}));
+    random(cRNG, x);
+    L1_->M(x, y);
+    return y;
+  }
+  CoarseVector2 DiagL2Action()
+  {
+    GRID_ASSERT(built_);
+    CoarseVector2 x(C2One_.get()), y(C2One_.get());
+    GridParallelRNG cRNG(C2One_.get());
+    cRNG.SeedFixedIntegers(std::vector<int>({51, 52, 53, 54}));
+    random(cRNG, x);
+    L2_->M(x, y);
+    return y;
+  }
+  CoarseVector2 DiagDenseAction()
+  {
+    GRID_ASSERT(built_ && dense_);
+    CoarseVector2 x(Coarse2_.get()), y(Coarse2_.get());
+    GridParallelRNG cRNG(Coarse2_.get());
+    cRNG.SeedFixedIntegers(std::vector<int>({61, 62, 63, 64}));
+    random(cRNG, x);
+    (*dense_)(x, y);
+    return y;
+  }
+  // The stored level-1 basis as Recoarsen(nullptr, ...) exports it from the projector.
+  std::vector<LatticeFermionF> DiagExportBasis()
+  {
+    GRID_ASSERT(built_);
+    std::vector<LatticeFermionF> v;
+    v.reserve(kNb1);
+    for (int b = 0; b < kNb1; ++b) {
+      v.emplace_back(RBGridF_);
+      v.back().Checkerboard() = cb_;
+    }
+    P1_->ExportFineGridVectors(v, P1_->BLAS_V);
+    return v;
+  }
+  // max over vecs of |v - P P^dag v| / |v| through the level-1 transfer the solves use: how far
+  // the vectors lie from the span of the stored basis (fp32 rounding if inside it).
+  RealD DiagSpanDefect(const std::vector<LatticeFermionF> &vecs)
+  {
+    GRID_ASSERT(built_);
+    RealD worst = 0.0;
+    for (const auto &v : vecs) {
+      std::vector<LatticeFermionF> f(1, v), g(1, RBGridF_);
+      f[0].Checkerboard() = cb_;
+      g[0].Checkerboard() = cb_;
+      CoarseVector1 c(C1One_.get());
+      P1_->blockProject(f, c);
+      P1_->blockPromote(g, c);
+      g[0].Checkerboard() = cb_;
+      LatticeFermionF d(RBGridF_);
+      d.Checkerboard() = cb_;
+      d = g[0] - f[0];
+      worst = std::max(worst, (RealD)std::sqrt(norm2(d) / norm2(f[0])));
+    }
+    return worst;
+  }
+  // The level-1 Galerkin defect on the coarse image of a fine vector, x = P^dag v (v a raw
+  // near-null vector: the low modes the coarse correction exists for, which a random x does not
+  // probe): {|A1 x - P^dag Mpc P x| / |P^dag Mpc P x|, |A1 x| / |x|, |P^dag Mpc P x| / |x|}.
+  std::vector<RealD> DiagGalerkinOn(const LatticeFermionF &v)
+  {
+    GRID_ASSERT(built_);
+    std::vector<LatticeFermionF> f(1, v), Px(1, RBGridF_), APx(1, RBGridF_);
+    f[0].Checkerboard() = cb_;
+    Px[0].Checkerboard() = cb_;
+    APx[0].Checkerboard() = cb_;
+    CoarseVector1 xc(C1One_.get()), Acx(C1One_.get()), PtAPx(C1One_.get()), d(C1One_.get());
+    P1_->blockProject(f, xc);
+    L1_->M(xc, Acx);
+    P1_->blockPromote(Px, xc);
+    Px[0].Checkerboard() = cb_;
+    schurF_.Op(Px[0], APx[0]);
+    P1_->blockProject(APx, PtAPx);
+    d = Acx - PtAPx;
+    const RealD nx = norm2(xc), nA = norm2(Acx), nG = norm2(PtAPx);
+    return {std::sqrt(norm2(d) / nG), std::sqrt(nA / nx), std::sqrt(nG / nx)};
+  }
+  // GRID_MG_DIAG_HMC: the coarse operator against an fp64 fine operator on RBGridD (the rung
+  // solver's Mpc), on a random coarse vector x through the solve's transfer:
+  //   {|A1 x - P^dag MpcD P x| / |A1 x|,  |MpcF P x - MpcD P x| / |MpcD P x|}
+  // the Galerkin defect against the solver's operator, and how far the hierarchy's own fp32 fine
+  // operator is from it (fp32 rounding if both hold the same gauge field and mass).
+  std::vector<RealD> DiagVsOperatorD(LinearOperatorBase<LatticeFermionD> &linopD)
+  {
+    GRID_ASSERT(built_);
+    if (!wsDF_) {
+      wsDF_.reset(new precisionChangeWorkspace(RBGridD_, RBGridF_));
+      wsFD_.reset(new precisionChangeWorkspace(RBGridF_, RBGridD_));
+    }
+    CoarseVector1 xc(C1One_.get()), Acx(C1One_.get()), PtAPx(C1One_.get()), d(C1One_.get());
+    GridParallelRNG cRNG(C1One_.get());
+    cRNG.SeedFixedIntegers(std::vector<int>({81, 82, 83, 84}));
+    random(cRNG, xc);
+    L1_->M(xc, Acx);
+    std::vector<LatticeFermionF> Px(1, RBGridF_), APx(1, RBGridF_);
+    Px[0].Checkerboard() = cb_;
+    P1_->blockPromote(Px, xc);
+    Px[0].Checkerboard() = cb_;
+    LatticeFermionD PxD(RBGridD_), APxD(RBGridD_);
+    precisionChange(PxD, Px[0], *wsDF_);
+    PxD.Checkerboard() = cb_;
+    APxD.Checkerboard() = cb_;
+    linopD.Op(PxD, APxD);
+    precisionChange(APx[0], APxD, *wsFD_);
+    APx[0].Checkerboard() = cb_;
+    LatticeFermionF ownF(RBGridF_), diffF(RBGridF_);
+    ownF.Checkerboard() = cb_;
+    diffF.Checkerboard() = cb_;
+    schurF_.Op(Px[0], ownF);
+    diffF = ownF - APx[0];
+    const RealD mismatch = std::sqrt(norm2(diffF) / norm2(APx[0]));
+    P1_->blockProject(APx, PtAPx);
+    d = Acx - PtAPx;
+    return {std::sqrt(norm2(d) / norm2(Acx)), mismatch};
   }
   // Device memory held outside Grid's memory manager (BLAS stores, not evictable).
   uint64_t DeviceBytes()
@@ -639,7 +767,7 @@ class UpstreamMGHierarchy {
   std::unique_ptr<GridCartesian> Coarse1_, Coarse2_;     // D dimensional, unvectorised
   std::unique_ptr<GridCartesian> C1One_, C2One_;         // D+1, Nrhs 1: the solve grids
   std::unique_ptr<GridCartesian> C1Batch_;               // D+1: level-2 coarsening batch
-  std::unique_ptr<NearestStencilGeometry4D> geom1_, geom2_;
+  std::unique_ptr<NonLocalStencilGeometry4D> geom1_, geom2_;
   std::unique_ptr<GridParallelRNG> rng1_;
   TrivialPrecon<LatticeFermionF> trivialF_;
   TrivialPrecon<CoarseVector1> trivial1_;
@@ -663,6 +791,8 @@ class UpstreamMGHierarchy {
   // GRID_MG_KEEP_LEVEL2: the raw level-2 vectors of the last build or regeneration (empty when
   // off), re-coarsened by Recoarsen(..., keep_level2 = true). 32 vectors on the level-1 grid.
   std::vector<CoarseVector1> psi_kept_;
+  // GRID_MG_DIAG_HMC (DiagVsOperatorD): fp32 <-> fp64 red-black maps, made at the first use.
+  std::unique_ptr<precisionChangeWorkspace> wsDF_, wsFD_;
 
   bool built_ = false;
   int actions_ = 0;  // Build() and Recoarsen() calls, for the GRID_MG_MEM_LOG lines

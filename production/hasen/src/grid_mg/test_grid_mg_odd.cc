@@ -52,8 +52,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <iomanip>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -142,6 +145,10 @@ int main(int argc, char **argv)
     const std::string block2_arg = arg_string(argc, argv, "--block2", "auto");
     const double stout_rho = arg_double(argc, argv, "--stout-rho", 0.125);
     const int stout_nsmear = arg_int(argc, argv, "--stout-nsmear", 1);
+    // --recoarsen-check (diagnostic of the refresh modes' recoarsen; off = the test as before):
+    // after the checks above, recoarsen on the SAME gauge field in several ways and compare the
+    // coarse operators, the stored basis and the solves with the build's (see RecoarsenCheck).
+    const bool rc_check = GridCmdOptionExists(argv, argv + argc, "--recoarsen-check");
 
     std::vector<int> cbs;
     if (cb_arg == "even") cbs = {Even};
@@ -176,6 +183,16 @@ int main(int argc, char **argv)
                 << std::endl;
       Grid_finalize();
       return 2;
+    }
+    if (rc_check) {
+      // The build keeps what the recoarsens need (raw level-1 vectors, raw level-2 vectors); no
+      // soft trigger may fire between the stages (a bad setup would otherwise act on itself).
+      // None of this changes what Build computes.
+      params.soft_action = GridMGParams::kRefresh;
+      params.keep_level2 = true;
+      params.threshold_count = 1000000;
+      params.recoarsen_every = 0;
+      params.traj_reset = false;
     }
     const std::string geom_err = GridMGHierarchy::CheckGeometry(&GridF, params.block, params.block2);
     if (!geom_err.empty()) {
@@ -326,6 +343,234 @@ int main(int argc, char **argv)
                     << "," << S.Last(2).true_residual << " builds=" << H.Builds()
                     << " sol_cb=" << sol.Checkerboard() << (solve_ok ? " ok" : " BAD")
                     << std::endl;
+      }
+      // ---- --recoarsen-check: recoarsen on the SAME gauge field must change nothing ----
+      // Stages, each followed by the same measurements against the build's: the level-1 and
+      // level-2 operators and the dense bottom on fixed random vectors (relative change), both
+      // Galerkin defects, the stored basis (norms of exported vectors, and how far the raw
+      // build vectors and the exported ones lie from its span), and one normal-equation solve per
+      // coarsest level (outer iterations, as the SOLVE lines above).
+      //   recoarsen-keep0      UpstreamMGHierarchy::Recoarsen(nullptr, false): basis exported from
+      //                        the projector store, level-2 vectors regenerated (B on 12-04)
+      //   recoarsen-keep0-2    the same again (does it accumulate?)
+      //   recoarsen-keep1      Recoarsen(nullptr, true): level-2 vectors kept (C)
+      //   recoarsen-keep1-2    the same again
+      //   rawbasis-keep0       Recoarsen(&raw, false) with the build's own raw vectors, doubled
+      //                        as Build does: the refresh path's coarsening without the warm
+      //                        rounds. Reproduces the build => the in-place coarsening is sound
+      //                        and the exported basis is what differs.
+      //   build-exported       UpstreamMGHierarchy::Build (fresh level objects) from the exported
+      //                        basis; build-raw: the same from the raw vectors (= the build)
+      if (rc_check) {
+        typedef UpstreamMGHierarchy::CoarseVector1 CV1;
+        typedef UpstreamMGHierarchy::CoarseVector2 CV2;
+        UpstreamMGHierarchy &U = H.Levels();
+        struct Snap {
+          CV1 l1;
+          CV2 l2, d;
+        };
+        auto snap = [&]() { return Snap{U.DiagL1Action(), U.DiagL2Action(), U.DiagDenseAction()}; };
+        const Snap s_build = snap();
+        auto rel1 = [](const CV1 &a, const CV1 &b) { CV1 d(b.Grid()); d = a - b; return std::sqrt(norm2(d) / norm2(b)); };
+        auto rel2 = [](const CV2 &a, const CV2 &b) { CV2 d(b.Grid()); d = a - b; return std::sqrt(norm2(d) / norm2(b)); };
+        // The gauge field of the fine operators (fp64 action operator and the hierarchy's fp32
+        // one), as the driver's SetGauge does before a solve.
+        auto set_gauge = [&](const LatticeGaugeField &Ug) {
+          op.ImportGauge(Ug);
+          H.SetGauge(Ug);
+        };
+        // Wall-clock progress lines (local time only: no collective inside a boss-only print).
+        const double t_rc0 = usecond();
+        auto progress = [&](const std::string &what) {
+          if (!boss) return;
+          std::ostringstream os;  // formatted apart: std::cout's format state stays as it is
+          os << std::fixed << std::setprecision(1) << (usecond() - t_rc0) / 1.0e6;
+          std::cout << "RC-PROGRESS t=" << os.str() << " s " << what << std::endl;
+        };
+        // ref: the snapshot the operators are compared with (-1 when none). full = false (the
+        // part-2 steps but the last): Galerkin defects on a random vector, the change against ref
+        // and the dense-chain solve only; the basis checks, the low-mode probes and the GCR-chain
+        // solve print -1. Every collective is evaluated on every rank before the boss prints.
+        auto measure = [&](const std::string &stage, const LatticeGaugeField &Ug, const Snap *ref,
+                           bool full = true) {
+          progress("measure " + stage + " start");
+          const RealD c1 = U.CertifyLevel1(), c2 = U.CertifyLevel2();
+          RealD dl1 = -1.0, dl2 = -1.0, dd = -1.0;
+          if (ref) {
+            dl1 = rel1(U.DiagL1Action(), ref->l1);
+            dl2 = rel2(U.DiagL2Action(), ref->l2);
+            dd = rel2(U.DiagDenseAction(), ref->d);
+          }
+          std::vector<RealD> low = {-1.0, -1.0, -1.0};
+          RealD span_raw = -1.0, span_ex = -1.0, n0 = -1.0, nl = -1.0, ip01 = -1.0;
+          if (full) {
+            std::vector<LatticeFermionF> raw = H.DiagRawBasisDoubled();
+            // Galerkin defect on the coarse images of the raw (un-doubled) near-null vectors: the
+            // worst one, with the coarse and the Galerkin action's size there.
+            low = {0.0, 0.0, 0.0};
+            for (std::size_t b = 0; b < raw.size() / 2; ++b) {
+              const std::vector<RealD> g = U.DiagGalerkinOn(raw[b]);
+              if (g[0] > low[0]) low = g;
+            }
+            std::vector<LatticeFermionF> ex = U.DiagExportBasis();
+            span_raw = U.DiagSpanDefect(raw);
+            span_ex = U.DiagSpanDefect(ex);
+            n0 = norm2(ex[0]);
+            nl = norm2(ex[ex.size() - 1]);
+            const ComplexD z = innerProduct(ex[0], ex[1]);
+            ip01 = std::sqrt(real(z) * real(z) + imag(z) * imag(z));
+          }
+          int it[2][2] = {{-1, -1}, {-1, -1}};
+          for (const bool dense : {true, false}) {
+            if (!dense && !full) continue;
+            GridMGSchurSolver S(H, tol, cb, "rc_" + stage + (dense ? "_dense" : "_gcr"), dense, dense);
+            S.SetGauge(Ug);
+            LatticeFermionD sol(&RBGrid_);
+            sol = Zero();
+            sol.Checkerboard() = cb;
+            S(Mpc, src, sol);
+            it[dense ? 0 : 1][0] = S.Last(1).iterations;
+            it[dense ? 0 : 1][1] = S.Last(2).iterations;
+          }
+          if (boss)
+            std::cout << "RECOARSEN-CHECK cb=" << cbn << " stage " << stage << " | change vs ref: L1 "
+                      << dl1 << " L2 " << dl2 << " dense " << dd << " | galerkin L1 " << c1 << " (build "
+                      << g1 << ") L2 " << c2 << " (build " << g2 << ") | basis: |e0|^2 " << n0
+                      << " |e47|^2 " << nl << " |<e0,e1>| " << ip01 << " span defect raw " << span_raw
+                      << " exported " << span_ex << " | solves iters dense " << it[0][0] << "/"
+                      << it[0][1] << " gcr " << it[1][0] << "/" << it[1][1] << " | actions builds "
+                      << H.Builds() << " | lowmode galerkin max " << low[0] << " at |A1x|/|x| "
+                      << low[1] << " |PtAPx|/|x| " << low[2] << std::endl;
+          progress("measure " + stage + " end");
+        };
+        // ---- part 1: the SAME gauge field (ref = the build's operators) ----
+        measure("build", Usm, &s_build);
+        U.Recoarsen(nullptr, false);
+        measure("recoarsen-keep0", Usm, &s_build);
+        U.Recoarsen(nullptr, false);
+        measure("recoarsen-keep0-2", Usm, &s_build);
+        U.Recoarsen(nullptr, true);
+        measure("recoarsen-keep1", Usm, &s_build);
+        U.Recoarsen(nullptr, true);
+        measure("recoarsen-keep1-2", Usm, &s_build);
+        {
+          std::vector<LatticeFermionF> b = H.DiagRawBasisDoubled();
+          U.Recoarsen(&b, false);
+        }
+        measure("rawbasis-keep0", Usm, &s_build);
+        // Fresh level objects (UpstreamMGHierarchy::Build) from the exported basis, then from the
+        // raw one: tells an exported basis that differs from one coarsened in place wrongly.
+        {
+          std::vector<LatticeFermionF> ex = U.DiagExportBasis();
+          U.Build(ex);
+        }
+        measure("build-exported", Usm, &s_build);
+        // The build again, with fresh level objects from the build's raw vectors on the build's
+        // gauge field: the state every part-2 track starts from.
+        auto restore = [&]() {
+          set_gauge(Usm);
+          std::vector<LatticeFermionF> b = H.DiagRawBasisDoubled();
+          U.Build(b);
+        };
+        restore();
+        measure("build-raw", Usm, &s_build);
+
+        // ---- part 2: a gauge field that moves as in molecular dynamics ----
+        // U_k = exp(eps P_k) U_{k-1} from U_0 = the build's (smeared) field, P_k Gaussian momenta
+        // (the HMC's generate_momenta and update_field). Each track starts from the build on U_0:
+        //   stale         no setup action (the hierarchy of U_0 on U_k): what a recoarsen must beat
+        //   direct-keep1  one Recoarsen(nullptr, true) on U_k straight from the build
+        //   seq-keep1     Recoarsen(nullptr, true) on U_1, U_2, ... in turn (C's sequence);
+        //                 ref = direct-keep1 of the same k: a recoarsen is a function of the basis,
+        //                 the kept level-2 vectors and U_k only, so any difference is state
+        //   seq-keep0     Recoarsen(nullptr, false) in turn (level-2 vectors regenerated)
+        //   rawbasis      Recoarsen(&raw, false) on U_k: the build's raw vectors, which span the
+        //                 stored basis (the refresh path's coarsening without the warm rounds);
+        //                 ref = seq-keep0 of the same k
+        //   seq-refresh   GridMGHierarchy's refresh on U_1, U_2, ... in turn (RF's action)
+        //   rebuild       H.Build() on U_k (new level-1 vectors): the best a setup can do
+        // Cheap per step: the gauge move, the setup action, the dense-chain solve (light measure);
+        // the full measure (basis checks, low-mode probes, GCR chain) at the last step only.
+        const double rc_eps = arg_double(argc, argv, "--rc-eps", 0.03);
+        const int rc_steps = arg_int(argc, argv, "--rc-steps", 4);
+        progress("part 2 start: eps " + std::to_string(rc_eps) + ", " + std::to_string(rc_steps) +
+                 " steps");
+        std::vector<LatticeGaugeField> Useq;
+        {
+          GridSerialRNG sRNG;
+          sRNG.SeedFixedIntegers(std::vector<int>({71, 72, 73, 74}));
+          GridParallelRNG pRNG(&Grid_);
+          pRNG.SeedFixedIntegers(std::vector<int>({75, 76, 77, 78}));
+          LatticeGaugeField P(&Grid_), Uk(&Grid_), dU(&Grid_);
+          Uk = Usm;
+          const RealD n_u0 = norm2(Usm);
+          for (int k = 0; k < rc_steps; ++k) {
+            PeriodicGimplR::generate_momenta(P, sRNG, pRNG);
+            PeriodicGimplR::update_field(P, Uk, rc_eps);
+            Useq.push_back(Uk);
+            dU = Uk - Usm;
+            // Collectives (global sums) on every rank, then the boss prints.
+            const RealD plaq_k = WilsonLoops<PeriodicGimplR>::avgPlaquette(Uk);
+            const RealD du_k = std::sqrt(norm2(dU) / n_u0);
+            if (boss)
+              std::cout << "RECOARSEN-CHECK cb=" << cbn << " gauge U_" << k + 1 << " eps " << rc_eps
+                        << " plaquette " << plaq_k << " |U_k - U_0|/|U_0| " << du_k << std::endl;
+          }
+        }
+        progress("gauge sequence made");
+        auto tag = [](const std::string &t, int k) { return "drift-" + t + "-" + std::to_string(k + 1); };
+        // One track: restore (when asked) and, per step k, the gauge move, the action, a measure.
+        auto track = [&](const std::string &name, bool restore_each, bool restore_first,
+                         const std::function<void(int)> &action,
+                         const std::function<const Snap *(int)> &ref,
+                         const std::function<void(int)> &after) {
+          progress("track " + name + " start");
+          if (restore_first) restore();
+          for (int k = 0; k < rc_steps; ++k) {
+            progress("track " + name + " step " + std::to_string(k + 1) + " start");
+            if (restore_each) restore();
+            set_gauge(Useq[k]);
+            action(k);
+            if (after) after(k);
+            measure(tag(name, k), Useq[k], ref ? ref(k) : nullptr, k == rc_steps - 1);
+            progress("track " + name + " step " + std::to_string(k + 1) + " end");
+          }
+          progress("track " + name + " end");
+        };
+        std::vector<Snap> s_direct1, s_seq0;
+        auto no_action = [](int) {};
+        auto recoarsen_keep1 = [&](int) { U.Recoarsen(nullptr, true); };
+        auto recoarsen_keep0 = [&](int) { U.Recoarsen(nullptr, false); };
+        track("stale", false, true, no_action, nullptr, nullptr);
+        track("direct-keep1", true, false, recoarsen_keep1, nullptr,
+              [&](int) { s_direct1.push_back(snap()); });
+        track("seq-keep1", false, true, recoarsen_keep1, [&](int k) { return &s_direct1[k]; },
+              nullptr);
+        track("seq-keep0", false, true, recoarsen_keep0, nullptr,
+              [&](int) { s_seq0.push_back(snap()); });
+        track("rawbasis", false, true,
+              [&](int) {
+                std::vector<LatticeFermionF> b = H.DiagRawBasisDoubled();
+                U.Recoarsen(&b, false);
+              },
+              [&](int k) { return &s_seq0[k]; }, nullptr);
+        // RF's action in sequence: GridMGHierarchy's refresh (warm rounds on the kept raw vectors,
+        // then the coarsening) on every U_k, through the soft tier as the HMC triggers it (the
+        // pending flag before the gauge import, the action at Prepare). It changes the raw
+        // vectors, so it runs after every track that reads them.
+        progress("track seq-refresh start");
+        restore();
+        for (int k = 0; k < rc_steps; ++k) {
+          progress("track seq-refresh step " + std::to_string(k + 1) + " start");
+          H.NotePendingRebuild();
+          set_gauge(Useq[k]);
+          H.Prepare();
+          measure(tag("seq-refresh", k), Useq[k], nullptr, k == rc_steps - 1);
+          progress("track seq-refresh step " + std::to_string(k + 1) + " end");
+        }
+        progress("track seq-refresh end");
+        track("rebuild", false, false, [&](int) { H.Build(); }, nullptr, nullptr);
+        progress("part 2 end");
       }
       if (boss) std::cout << "CHECKERBOARD " << cbn << (pass ? " PASS" : " FAIL") << std::endl;
       all_pass = all_pass && pass;

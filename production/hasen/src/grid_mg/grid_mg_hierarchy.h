@@ -69,12 +69,28 @@
 #include "mg_solvers.h"
 #include "mg_upstream_hierarchy.h"
 
+#include <cstdlib>
+#include <iomanip>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
 
 namespace Grid {
+
+// GRID_MG_DIAG_HMC=1 (GridMGParams::diag_hmc, test-only, default off): MGDIAG lines at every
+// import into the hierarchy's fp32 operator, every setup action and every rung solve
+// (GridMGSchurSolver): gauge fingerprints, whether the operator's links and shared fields are
+// still the ones of its last import, and level-1 Galerkin defects. Off = nothing computed,
+// nothing printed.
+// The first two (real parts of the) components of a gauge fingerprint, for the MGDIAG lines.
+inline std::string GridMGDiagFp(const GaugeFingerprint &fp)
+{
+  std::ostringstream os;
+  os << std::setprecision(15) << (fp.empty() ? 0.0 : (RealD)real(fp[0])) << ","
+     << (fp.size() < 2 ? 0.0 : (RealD)real(fp[1]));
+  return os.str();
+}
 
 // The solve chains a hierarchy carries, one per coarsest level (at least one), and the fp64
 // red-black grid of the action operators the rung solvers solve on (the fp64/fp32 seam converts
@@ -213,6 +229,7 @@ class GridMGHierarchy {
   {
     ImportGaugeF(U);
     if (track_gauge_) RecordGauge(GaugeTraceFingerprint(U));  // M3 only; off = the M2 path
+    if (params_.diag_hmc) DiagAfterImport(U, "SetGauge");
   }
 
   // ---- M3: gauge identity per generation (the MG heatbath, HASEN_GRID_MG_HEATBATH_RUNGS) ----
@@ -230,9 +247,15 @@ class GridMGHierarchy {
   {
     GRID_ASSERT(track_gauge_);
     const GaugeFingerprint fp = GaugeTraceFingerprint(U);
-    if (Carries(fp)) return false;
+    if (Carries(fp)) {
+      if (params_.diag_hmc && GridF_->IsBoss())
+        std::cout << GridLogMessage << Tag() << "MGDIAG import skipped via SetGaugeIfNew (gen "
+                  << generation_ << " carries U)" << std::endl;
+      return false;
+    }
     ImportGaugeF(U);
     RecordGauge(fp);
+    if (params_.diag_hmc) DiagAfterImport(U, "SetGaugeIfNew");
     return true;
   }
 
@@ -320,12 +343,65 @@ class GridMGHierarchy {
   // trigger is then a rebuild at the first solve after the next SetGauge, as before.
   void Prepare()
   {
+    // GRID_MG_DIAG_HMC: the state of opF before and after the action that is due.
+    const int a0 = actions_;
+    std::string before;
+    if (params_.diag_hmc && built_ && (needs_build_ || soft_due_ || recoarsen_due_))
+      before = DiagState();
     if (!built_ || needs_build_)
       Build();
     else if (soft_due_)
       SoftAction();
     else if (recoarsen_due_)
       Recoarsen("every " + std::to_string(params_.recoarsen_every) + " gauge update(s)");
+    if (params_.diag_hmc && actions_ != a0) {
+      const RealD g = upstream_->CertifyLevel1();
+      const RealD g2 = upstream_->CertifyLevel2();
+      // The stored level-1 basis against the kept raw vectors it came from (fp32 rounding unless
+      // the store changed since the last build or refresh); -1 without raw vectors.
+      RealD span = -1.0;
+      if (raw1_) span = upstream_->DiagSpanDefect(DiagRawBasisDoubled());
+      const std::string after = DiagState();
+      if (GridF_->IsBoss())
+        std::cout << GridLogMessage << Tag() << "MGDIAG action " << GridMGParams::ActionName(last_action_)
+                  << " gen " << generation_ << " | before: " << (before.empty() ? "-" : before)
+                  << " | after: " << after << " galerkin_own " << g << " galerkin_L2 " << g2
+                  << " basis_span_defect " << span << std::endl;
+    }
+  }
+  // ---- GRID_MG_DIAG_HMC (test-only diagnostics; collective, call on every rank) -------------
+  // opF's doubled links unchanged since the last import (fingerprint), and opF's shared fields
+  // (HASEN_GRID_SHARE_OP_FIELDS) not written by another operator since its own import.
+  bool DiagLinksIntact() { return GaugeTraceFingerprint(opF_.Umu) == diag_fpL_; }
+  bool DiagSharedCurrent() const { return SharedFieldsCurrentFor(opF_); }
+  const GaugeFingerprint &DiagImportFpU() const { return diag_fpU_; }
+  int DiagImportGen() const { return diag_import_gen_; }
+  int Actions() const { return actions_; }
+  int LastAction() const { return last_action_; }
+  bool IsBoss() const { return GridF_->IsBoss(); }
+  // The kept raw near-null vectors v (raw1_: the last build's or refresh's) against the CURRENT
+  // operators, means over v, x = P^dag v:
+  //   {|MpcF v|/|v|, |A1 x|/|x|, |P^dag MpcF P x|/|x|, |A1 x - P^dag MpcF P x|/|P^dag MpcF P x|}
+  // how near-null the basis still is for the fine operator, what the coarse operator makes of
+  // it, the Galerkin value, and the low-mode defect. Empty without raw1_.
+  std::vector<RealD> DiagNearNull()
+  {
+    std::vector<RealD> m;
+    if (!raw1_ || !built_) return m;
+    m.assign(4, 0.0);
+    LatticeFermionF Av(RBGridF_);
+    Av.Checkerboard() = cb_;
+    for (int b = 0; b < kNbasis; ++b) {
+      const LatticeFermionF &v = raw1_->subspace[b];
+      schurF_.Op(v, Av);
+      m[0] += std::sqrt(norm2(Av) / norm2(v));
+      const std::vector<RealD> g = upstream_->DiagGalerkinOn(v);
+      m[1] += g[1];
+      m[2] += g[2];
+      m[3] += g[0];
+    }
+    for (auto &x : m) x /= (RealD)kNbasis;
+    return m;
   }
   // Soft tier: a setup action at the next SetGauge, GRID_MG_SOFT_ACTION (default rebuild),
   // escalated or not when it runs (SoftAction). The trigger's generation is what
@@ -373,6 +449,23 @@ class GridMGHierarchy {
   int Builds() const { return builds_; }
   int Recoarsens() const { return recoarsens_; }
   int Refreshes() const { return refreshes_; }
+  // Diagnostics (test_grid_mg_odd --recoarsen-check): the kept raw level-1 vectors,
+  // gamma5-doubled as Build and Refresh hand them to the coarsening. Needs raw1_
+  // (GridMGParams::RefreshReachable).
+  std::vector<LatticeFermionF> DiagRawBasisDoubled() const
+  {
+    GRID_ASSERT(raw1_);
+    std::vector<LatticeFermionF> basis;
+    basis.reserve(2 * kNbasis);
+    Gamma G5(Gamma::Algebra::Gamma5);
+    for (int b = 0; b < kNbasis; ++b) basis.emplace_back(raw1_->subspace[b]);
+    for (int b = 0; b < kNbasis; ++b) {
+      basis.emplace_back(RBGridF_);
+      basis.back() = G5 * raw1_->subspace[b];
+    }
+    for (auto &v : basis) v.Checkerboard() = cb_;
+    return basis;
+  }
   double LastSetupSeconds() const { return last_setup_s_; }
   int Checkerboard() const { return cb_; }
   const std::string &Name() const { return name_; }
@@ -529,6 +622,29 @@ class GridMGHierarchy {
         generation_ - last_action_gen_ >= params_.recoarsen_every)
       recoarsen_due_ = true;
   }
+  // GRID_MG_DIAG_HMC: one line per import into opF, with the fingerprints the later checks use.
+  void DiagAfterImport(const LatticeGaugeField &U, const char *via)
+  {
+    diag_fpU_ = GaugeTraceFingerprint(U);
+    diag_fpL_ = GaugeTraceFingerprint(opF_.Umu);
+    diag_import_gen_ = generation_;
+    const RealD plaq = WilsonLoops<PeriodicGimplR>::avgPlaquette(U);
+    const bool shared = SharedFieldsCurrentFor(opF_);
+    if (GridF_->IsBoss())
+      std::cout << GridLogMessage << Tag() << "MGDIAG import via " << via << " gen " << generation_
+                << " opF " << static_cast<const void *>(&opF_) << " plaqU " << plaq << " fpU "
+                << GridMGDiagFp(diag_fpU_) << " fpLinksF " << GridMGDiagFp(diag_fpL_) << " shared_current "
+                << shared << std::endl;
+  }
+  std::string DiagState()
+  {
+    const bool intact = DiagLinksIntact();
+    const bool shared = DiagSharedCurrent();
+    std::ostringstream os;
+    os << "opF holds import of gen " << diag_import_gen_ << " links_intact " << intact
+       << " shared_current " << shared;
+    return os.str();
+  }
   // M3: tag the import just made (generation_) with U's fingerprint and opF's doubled links'.
   void RecordGauge(const GaugeFingerprint &fpU)
   {
@@ -601,6 +717,9 @@ class GridMGHierarchy {
   bool track_gauge_ = false;
   int fp_generation_ = -1;
   GaugeFingerprint fp_gauge_, fp_links_;
+  // GRID_MG_DIAG_HMC: the last import (fingerprints of U and of opF's links right after it).
+  GaugeFingerprint diag_fpU_, diag_fpL_;
+  int diag_import_gen_ = 0;
 };
 
 }  // namespace Grid

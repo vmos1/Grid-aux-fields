@@ -93,6 +93,15 @@ class GridMGSchurSolver : public RungSolverBase {
 
   void SetGauge(const LatticeGaugeField &U) override
   {
+    if (H_.Params().diag_hmc) {
+      // Every rung solver's SetGauge, donor or not: the field its action will solve on.
+      diag_fpU_ = GaugeTraceFingerprint(U);
+      const RealD plaq = WilsonLoops<PeriodicGimplR>::avgPlaquette(U);
+      if (U.Grid()->IsBoss())
+        std::cout << GridLogMessage << Tag() << "MGDIAG setgauge donor " << donor_
+                  << " import_if_stale " << import_if_stale_ << " gen before " << H_.Generation()
+                  << " plaqU " << plaq << " fpU " << GridMGDiagFp(diag_fpU_) << std::endl;
+    }
     if (donor_) {
       H_.SetGauge(U);
     } else if (import_if_stale_) {
@@ -114,8 +123,10 @@ class GridMGSchurSolver : public RungSolverBase {
                 << ", solver built for " << cb_ << std::endl;
       GRID_ASSERT(0);
     }
+    const int actions0 = H_.Actions();
     H_.Prepare();  // the setup action due, if any (a build when none exists yet)
     ++calls_;
+    if (H_.Params().diag_hmc) DiagSolve(linop, H_.Actions() != actions0);
 
     Gamma G5(Gamma::Algebra::Gamma5);
     GridBase *grid = src.Grid();
@@ -152,6 +163,34 @@ class GridMGSchurSolver : public RungSolverBase {
 
  private:
   std::string Tag() const { return "[GridMG " + name_ + "] "; }
+  // GRID_MG_DIAG_HMC: before the solves of this call, whether the hierarchy's fp32 operator holds
+  // the field this solver was given (its last SetGauge) and still its own links and shared
+  // fields, and the level-1 Galerkin defect against that operator (own) and, for the donor
+  // (same mass as the hierarchy), against this solve's fp64 operator, with the fine operators'
+  // mismatch. Collective: every rank computes, the boss prints.
+  void DiagSolve(LinearOperatorBase<LatticeFermion> &linop, bool acted)
+  {
+    const bool same = !diag_fpU_.empty() && diag_fpU_ == H_.DiagImportFpU();
+    const bool intact = H_.DiagLinksIntact();
+    const bool shared = H_.DiagSharedCurrent();
+    const RealD g_own = H_.Levels().CertifyLevel1();
+    std::vector<RealD> vs = {-1.0, -1.0};
+    std::vector<RealD> nn;
+    if (donor_) {
+      vs = H_.Levels().DiagVsOperatorD(linop);
+      nn = H_.DiagNearNull();
+    }
+    if (nn.size() != 4) nn.assign(4, -1.0);
+    if (H_.IsBoss())
+      std::cout << GridLogMessage << Tag() << "MGDIAG solve call " << calls_ << " gen "
+                << H_.Generation() << " action_this_call " << (acted ? GridMGParams::ActionName(H_.LastAction()) : "none")
+                << " | opF holds import of gen " << H_.DiagImportGen() << ", the field of this solver's SetGauge "
+                << (diag_fpU_.empty() ? "unknown" : (same ? "yes" : "NO")) << ", links_intact " << intact
+                << ", shared_current " << shared << " | galerkin_own " << g_own
+                << " galerkin_vs_solver " << vs[0] << " fine_mismatch " << vs[1]
+                << " | nearnull fine " << nn[0] << " coarse " << nn[1] << " galerkin " << nn[2]
+                << " lowdefect " << nn[3] << std::endl;
+  }
   GridMGHierarchy::Bottom CoarsestLevel() const
   {
     return dense_ ? GridMGHierarchy::Bottom::Dense : GridMGHierarchy::Bottom::GCR;
@@ -237,6 +276,7 @@ class GridMGSchurSolver : public RungSolverBase {
   long long calls_ = 0;
   long long stale_imports_ = 0;
   SolveStats last_[2];
+  GaugeFingerprint diag_fpU_;  // GRID_MG_DIAG_HMC: the U of this solver's last SetGauge
 };
 
 }  // namespace Grid

@@ -56,8 +56,19 @@ struct GridMGParams {
   // ---- compile-time (documented here, not settable) ----
   static constexpr int nbasis = kNbasis;    // level-1 null vectors (48 coarse dof)
   static constexpr int nbasis2 = kNbasis2;  // level-2 null vectors
-  // Both coarse operators are nearest-neighbour (NearestStencilGeometry4D, 9 points), as best2's
-  // STENCIL_HOPS=1.
+  // ---- coarse stencils (upstream's NonLocalStencilGeometry4D: shifts in {-1,0,1}^4 with at
+  // most `hops` nonzero entries) ----
+  // GRID_MG_STENCIL (level 1) / GRID_MG_STENCIL2 (level 2) = nearest | exact.
+  //   nearest (default, hops 1 = NearestStencilGeometry4D, 9 points), as best2's STENCIL_HOPS=1:
+  //     the level-1 operator drops the diagonal block couplings of the 2-hop Schur operator
+  //     (M_oe M_ee^-1 M_eo reaches +-mu+-nu), so its Galerkin defect is a few 1e-2; a 9-point
+  //     level 2 of a 9-point level 1 is exact.
+  //   exact (hops 2 = NextToNearestStencilGeometry4D, 33 points; fewer in a dimension of extent
+  //     2): the level-1 operator holds every block coupling of the Schur operator, for blocks of
+  //     at least 2 sites per dimension, so it is its exact Galerkin projection; level 2 of a
+  //     33-point level 1 needs 33 points too to stay exact (GRID_MG_STENCIL2=exact).
+  int stencil1_hops = 1;
+  int stencil2_hops = 1;
 
   // ---- aggregation blocks (physical sites; block[0] must be even on the red-black grid) ----
   Coordinate block;   // GRID_MG_BLOCK   default 4.4.4.4 (probe BLOCK)
@@ -127,6 +138,7 @@ struct GridMGParams {
   {
     return a == kRecoarsen ? "recoarsen" : a == kRefresh ? "refresh" : "rebuild";
   }
+  static const char *StencilName(int hops) { return hops == 1 ? "nearest" : "exact"; }
   int soft_action = kRebuild;  // GRID_MG_SOFT_ACTION  rebuild | recoarsen | refresh
   // A soft trigger within K gauge updates of the last recoarsen escalates to refresh, within K
   // of the last refresh to rebuild (0 = never escalate).
@@ -149,6 +161,11 @@ struct GridMGParams {
   // the action's sub-steps. Not part of
   // the recipe (Values, Recipe): it changes what is printed, never what is computed.
   int mem_log = 0;
+  // GRID_MG_DIAG_HMC (0/1, test-only): MGDIAG lines at every import into the hierarchy's fp32
+  // operator, every setup action and every rung solve (gauge fingerprints, whether the operator
+  // still holds its last import, Galerkin defects; grid_mg_hierarchy.h, grid_mg_schur_solver.h).
+  // Logging only, not part of the recipe, like mem_log; 0 = nothing computed, nothing printed.
+  bool diag_hmc = false;
 
   GridMGParams()
       : block(std::vector<int>({4, 4, 4, 4})), block2(std::vector<int>({2, 3, 3, 3}))
@@ -203,6 +220,9 @@ struct GridMGParams {
        << ActionName(soft_action) << " escalate_within " << escalate_within << " refresh_rounds "
        << refresh_rounds << " recoarsen_every " << recoarsen_every << " keep_level2 "
        << keep_level2 << " traj_reset " << traj_reset;
+    // Printed only when not the default, so a default run's banner is unchanged.
+    if (stencil1_hops != 1 || stencil2_hops != 1)
+      os << " | stencil L1 " << StencilName(stencil1_hops) << " L2 " << StencilName(stencil2_hops);
     return os.str();
   }
 
@@ -256,7 +276,7 @@ struct GridMGParams {
       if (errno != 0 || end == v || *end != '\0') fail(name, v, "is not an integer");
       dst = (int)x;
     };
-    // The 0/1 knobs (GRID_MG_KEEP_LEVEL2, GRID_MG_TRAJ_RESET).
+    // The 0/1 knobs (GRID_MG_KEEP_LEVEL2, GRID_MG_TRAJ_RESET, GRID_MG_DIAG_HMC).
     auto get_bool = [&](const char *name, bool &dst) {
       int x = dst ? 1 : 0;
       get_int(name, x);
@@ -298,7 +318,7 @@ struct GridMGParams {
         "GRID_MG_COARSE2_NSTEP",
         "GRID_MG_OUTER_MAXITER", "GRID_MG_OUTER_MMAX", "GRID_MG_OUTER_NSTEP",
         "GRID_MG_THRESHOLD_COUNT", "GRID_MG_RSD_TOL_FACTOR", "GRID_MG_SEED", "GRID_MG_VERBOSE",
-        "GRID_MG_MEM_LOG",
+        "GRID_MG_MEM_LOG", "GRID_MG_DIAG_HMC", "GRID_MG_STENCIL", "GRID_MG_STENCIL2",
         "GRID_MG_SOFT_ACTION", "GRID_MG_ESCALATE_WITHIN", "GRID_MG_REFRESH_ROUNDS",
         "GRID_MG_RECOARSEN_EVERY", "GRID_MG_KEEP_LEVEL2", "GRID_MG_TRAJ_RESET"};
     for (char **e = environ; e && *e; ++e) {
@@ -349,6 +369,17 @@ struct GridMGParams {
     get_int("GRID_MG_SEED", p.seed);
     get_int("GRID_MG_VERBOSE", p.verbose);
     get_int("GRID_MG_MEM_LOG", p.mem_log);
+    get_bool("GRID_MG_DIAG_HMC", p.diag_hmc);
+    auto get_stencil = [&](const char *name, int &hops) {
+      const char *v = std::getenv(name);
+      if (!v || !*v) return;
+      const std::string s(v);
+      if (s == "nearest") hops = 1;
+      else if (s == "exact") hops = 2;
+      else fail(name, v, "must be nearest or exact");
+    };
+    get_stencil("GRID_MG_STENCIL", p.stencil1_hops);
+    get_stencil("GRID_MG_STENCIL2", p.stencil2_hops);
     if (const char *v = std::getenv("GRID_MG_SOFT_ACTION"); v && *v) {
       const std::string s(v);
       if (s == "rebuild") p.soft_action = kRebuild;
