@@ -113,6 +113,9 @@
 #include "grid_mg/grid_mg_schur_solver.h"
 #include "grid_mg/mixed_cg_rung_solver.h"
 #include "grid_mg/ratio_action_rung_solver.h"
+// MD reversibility test (HASEN_GRID_REVERSIBILITY, validation runs): header-only, src/.  Unset =
+// HybridMonteCarlo::evolve as before; see the HMC block at the end of main.
+#include "hmc_reversibility.h"
 // Fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE): header-only, src/clover_force/; the
 // carried action headers include it too.  Nothing in it runs unless the variable is 1.
 #include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
@@ -2578,18 +2581,60 @@ int main(int argc, char **argv) {
 
   // Branch on integrator.  Both types compiled, chosen at runtime (mirrors
   // gen_qcd_cfgs_2plus1.cc).
+  //
+  // HASEN_GRID_REVERSIBILITY=1 (src/hmc_reversibility.h; validation runs only): the trajectory
+  // loop runs forward, flips the momenta, runs back with the same pseudofermions, prints a
+  // [Reversibility] line per trajectory, and continues the chain from the forward leg after the
+  // stock accept/reject.  The backward leg is a new trajectory for the Grid-MG setup: at the
+  // turning point the hierarchy is told that a trajectory ended (NoteTrajectoryEnd, as the
+  // GRID_MG_TRAJ_RESET observer does between trajectories), so with GRID_MG_TRAJ_RESET=1 the
+  // backward leg starts with a cold rebuild and without it the setup carries over.
+  // HASEN_GRID_REVERSIBILITY_MG_REBUILD=1 also marks the hierarchy for a soft-tier action at the
+  // turning point (a deliberately history-dependent force).  Unset, empty or 0 = HMC.evolve(),
+  // unchanged.
+  const HmcReversibilitySwitches rev = HmcReversibilitySwitches::FromEnv();
+  HmcReversibilityHooks rev_hooks;
+  if (rev.mg_rebuild && !GridMGH) {
+    std::cerr << "HASEN_GRID_REVERSIBILITY_MG_REBUILD=1 needs the Grid-MG hierarchy "
+                 "(HASEN_GRID_MG_RUNGS): there is nothing to rebuild.\n";
+    exit(1);
+  }
+  if (rev.on && GridMGH) {
+    GridMGHierarchy *H = GridMGH.get();
+    const bool mg_rebuild = rev.mg_rebuild;
+    rev_hooks.turning_point = [H, mg_rebuild]() {
+      H->NoteTrajectoryEnd();  // a no-op without GRID_MG_TRAJ_RESET
+      if (mg_rebuild) H->NotePendingRebuild();
+    };
+    rev_hooks.turning_desc =
+        std::string("end of a trajectory for the multigrid setup: ") +
+        (H->Params().traj_reset
+             ? "GRID_MG_TRAJ_RESET=1, the backward leg's first solve builds cold"
+             : "no GRID_MG_TRAJ_RESET, the setup carries over (a pending soft trigger runs at the "
+               "backward leg's first gauge import)") +
+        (mg_rebuild ? "; HASEN_GRID_REVERSIBILITY_MG_REBUILD=1: a soft-tier action requested" : "");
+    rev_hooks.mg_state = [H]() {
+      std::ostringstream os;
+      os << "multigrid builds " << H->Builds() << " recoarsens " << H->Recoarsens()
+         << " refreshes " << H->Refreshes() << " gen " << H->Generation()
+         << (H->RebuildPending() ? " (soft trigger pending)" : "");
+      return os.str();
+    };
+  }
   if (integrator_name == "ForceGradient") {
     typedef ForceGradient<PeriodicGimplR,
                           SmearedConfiguration<PeriodicGimplR>, Reps> IntT;
     IntT MDyn(&Grid_, MD, Aset, Smear);
     HybridMonteCarlo<IntT> HMC(HMCp, MDyn, sRNG, pRNG, Obs, Umu);
-    HMC.evolve();
+    if (rev.on) EvolveWithReversibilityTest(HMCp, MDyn, sRNG, pRNG, Obs, Umu, rev_hooks);
+    else        HMC.evolve();
   } else {
     typedef MinimumNorm2<PeriodicGimplR,
                          SmearedConfiguration<PeriodicGimplR>, Reps> IntT;
     IntT MDyn(&Grid_, MD, Aset, Smear);
     HybridMonteCarlo<IntT> HMC(HMCp, MDyn, sRNG, pRNG, Obs, Umu);
-    HMC.evolve();
+    if (rev.on) EvolveWithReversibilityTest(HMCp, MDyn, sRNG, pRNG, Obs, Umu, rev_hooks);
+    else        HMC.evolve();
   }
 
   std::cout << GridLogMessage << "Hasenbusch tuning run complete." << std::endl;
