@@ -1,11 +1,11 @@
 #pragma once
-// mixed_cg_rung_solver.h  (pure-Grid HMC, M3)
+// mixed_cg_rung_solver.h
 //
 // MixedPrecCGRungSolver: Grid's MixedPrecisionConjugateGradient (fp32 inner CG, fp64 defect
 // correction, final fp64 patch-up CG) as a RungSolverBase, for the ratio rungs' CG solves:
 // HASEN_GRID_MIXED_CG_RUNGS (deriv + S, one object at cg_tol_drv) and
 // HASEN_GRID_MIXED_CG_HEATBATH_RUNGS (heatbath, cg_tol_act); driver
-// gen_qcd_hasenbusch_tune_compact_schur.cc. Before M3 only the tail ran mixed CG.
+// gen_qcd_hasenbusch_tune_compact_schur.cc.
 //
 // operator()(linop, src, sol): sol = (Mpc^dag Mpc)^-1 src on src's checkerboard (Odd), with
 // SchurDiagMooeeOperator(opD) in fp64 and SchurDiagMooeeOperator(opF) in fp32, constructed and
@@ -34,9 +34,8 @@
 // the driver's MixedPrecCGWrapper for the tail): the same (Mpc^dag Mpc)^-1 solve as ONE fp32 CG
 // with fp64 reliable updates, Grid's ConjugateGradientReliableUpdate, through
 // ReliableUpdateCGSolve below. WHY: MixedPrecisionConjugateGradient restarts its fp32 CG from the
-// fp64 residual (about twice per solve) and ends with a fresh fp64 CG, and every restart throws
-// the Krylov space away: has0 took 1,950 iterations per solve against QUDA's 1,484 with one
-// reliable-update CG. The reliable-update CG keeps its search direction across the fp64
+// fp64 residual and ends with a fresh fp64 CG, and every restart throws the Krylov space away,
+// which costs iterations. The reliable-update CG keeps its search direction across the fp64
 // residual recomputations. Its stopping criterion is MPCG's: both end in the same fp64
 // ConjugateGradient(tol, max_inner) from the mixed solution, which tests |r|^2 <= tol^2 |src|^2
 // on the true residual at entry and on its fp64 recursion after. Results agree to solver
@@ -44,7 +43,7 @@
 // update), QUDA's delta plain norms: QUDA's delta 0.1 is Delta 0.01 here. max_inner caps the
 // TOTAL fp32 iterations (and the clean-up's); max_outer is not used. The class assert-aborts
 // when the fp32 loop runs out (ErrorOnNoConverge), where MPCG's inner CGs give up silently and
-// only its final fp64 CG aborts. reliable_delta = 0 (the default) = MPCG, the code of before.
+// only its final fp64 CG aborts. reliable_delta = 0 (the default) selects MPCG.
 
 #include <Grid/Grid.h>
 #include <Grid/algorithms/iterative/ConjugateGradientMixedPrec.h>
@@ -148,7 +147,7 @@ class MixedPrecCGRungSolver : public RungSolverBase {
     }
     GRID_ASSERT(U.Grid() == ws_in_);
     precisionChange(*UF_, U, *ws_);
-    // The fork's import dispatch (hasen/fast_import.h): device clover build and inverse when
+    // The import dispatch of hasen/fast_import.h: device clover build and inverse when
     // HASEN_GRID_SHARE_FIELDSTRENGTH / HASEN_GRID_GPU_CLOVER_INV are on, the stock
     // opF_.ImportGauge(*UF_) when both are off. opF_.Umu is the stock one on either path.
     ImportGaugeDispatch(opF_, *UF_);

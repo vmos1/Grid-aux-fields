@@ -322,6 +322,10 @@ void WilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField &force, const F
 template<class Impl, class CloverHelpers>
 void WilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField &mat, const FermionField &X, const FermionField &Y, int dag)
 {
+  // The clover part of MDeriv restricted to odd sites. Its temporal-plane test
+  // (nu == 4 || mu == 4) is copied from MDeriv and is never true for mu, nu in
+  // 0..3, so csw_r multiplies every plane, including the XT, YT, ZT planes that
+  // the clover term builds with csw_t: correct only for csw_r == csw_t.
   GRID_ASSERT(X.Checkerboard() == Odd);
   GRID_ASSERT(Y.Checkerboard() == Odd);
 
@@ -384,6 +388,8 @@ void WilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField &mat, const F
 template<class Impl, class CloverHelpers>
 void WilsonCloverFermion<Impl, CloverHelpers>::MeeDeriv(GaugeField &mat, const FermionField &X, const FermionField &Y, int dag)
 {
+  // As MooDeriv on even sites, with the same csw_r-on-every-plane factor:
+  // correct only for csw_r == csw_t.
   GRID_ASSERT(X.Checkerboard() == Even);
   GRID_ASSERT(Y.Checkerboard() == Even);
 

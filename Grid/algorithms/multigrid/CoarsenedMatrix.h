@@ -565,9 +565,9 @@ public:
   
   // The link vectors are built with each field constructed in place. std::vector(n,&grid)
   // built one field and copied it n times; the copy kernel of an nbasis x nbasis matrix field
-  // holds two site matrices per GPU thread, and CUDA keeps that stack reservation (8 GB of an
-  // A100 at nbasis 48, fp32) for the rest of the run (grid-perf-profile, 2026-11-16). A new
-  // Lattice is not initialised, so the copies only moved uninitialised memory.
+  // holds two site matrices per GPU thread, and CUDA keeps that stack reservation, for every
+  // thread of the device, for the rest of the run. A new Lattice is not initialised, so the
+  // copies only moved uninitialised memory.
   static std::vector<CoarseMatrix> MakeLinks(int n, GridBase *grid)
   {
     std::vector<CoarseMatrix> links;

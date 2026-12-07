@@ -62,8 +62,8 @@ constexpr int   gauss_niter = 20;
 // ===== Connected source grid =====
 //
 // Defaults: 4 spatial × 12 temporal per dim → 4³×12 = 768 sources.  For quick
-// per-cfg comparisons (basin diagnostics, λ sweeps), set MEAS_SPACE_SRC and
-// MEAS_TIME_SRC to small values (e.g. 1×2 = 2 sources, ~30× faster).
+// per-cfg comparisons, set MEAS_SPACE_SRC and MEAS_TIME_SRC to small values
+// (e.g. 1×2 = 2 sources).
 inline int space_src_per_dim_runtime() {
   return detail::env_int("MEAS_SPACE_SRC", 4);
 }
@@ -75,8 +75,7 @@ constexpr int time_src_per_dim  = 12;
 // Per-cfg deterministic source-grid origin shift (active cfg >= 1000 to keep
 // older data matched).  Reduces connected measurement autocorrelation by
 // breaking the fixed-source-pattern noise component that locks in across
-// consecutive cfgs.  At λ=5 16³×48, measured ρ(1) reduction ~50% on the
-// connected pion (from per-src vs cfg-avg ρ(1) split).  Shift is deterministic:
+// consecutive cfgs.  Shift is deterministic:
 // seeded by cfg number so reruns are reproducible.  Written to HDF5 in conn
 // as 'src_shift' (4-element int vector).  Disco does not use this — its Z2
 // noise sources are translation-invariant in expectation.  For cfg < 1000
@@ -84,9 +83,8 @@ constexpr int time_src_per_dim  = 12;
 inline Coordinate src_grid_origin(int traj) {
   Coordinate latt = lattice_size();
   // SHIFT_ALL_CFGS=1 forces deterministic per-cfg translation averaging for
-  // every cfg regardless of cfg number — used for ensembles like b6.5 whose
-  // cfg numbering starts low (~10) but where we still want translation
-  // averaging from the start.  Default: legacy gate on traj < 1000.
+  // every cfg regardless of cfg number, for ensembles whose cfg numbering
+  // starts below 1000.  Default: legacy gate on traj < 1000.
   bool shift_all = false;
   if (const char *e = std::getenv("SHIFT_ALL_CFGS");
       e && *e && !(e[0] == '0' && e[1] == '\0'))

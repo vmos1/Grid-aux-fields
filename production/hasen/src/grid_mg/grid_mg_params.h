@@ -1,30 +1,19 @@
-// grid_mg_params.h  (pure-Grid HMC, M2/M3: the gq-mg multigrid as a rung solver)
+// grid_mg_params.h  (parameters of the multigrid rung solver)
 //
 // Every tunable of the Grid multigrid rung solver (GridMGHierarchy and the upstream-class
-// levels it builds, mg_upstream_hierarchy.h), with the GMG3 recipe of the gq-mg campaign as
-// the defaults, mapped from the probe's command-line knobs (probe_grid_mg_schur_clover.cc) as
-// named in each comment. Spec: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md §2 item 3.
+// levels it builds, mg_upstream_hierarchy.h). The hierarchy coarsens SchurDiagMooeeOperator,
+// the operator the HMC action solves.
 //
-// Removed with the deprecated-class multigrid (branch mg-cleanup, 2026-12-03), which alone read
-// them: GRID_MG_PROJECT_MODE, GRID_MG_PERSISTENT_TEMPS, GRID_MG_PERSISTENT_PRECCHANGE. They are
-// unknown variables now, so setting one aborts like any other unknown GRID_MG_* name.
+// GRID_MG_PROJECT_MODE, GRID_MG_PERSISTENT_TEMPS and GRID_MG_PERSISTENT_PRECCHANGE no longer
+// exist; setting one aborts like any other unknown GRID_MG_* name.
 //
-// GMG3 (the gq-mg campaign's adopted recipe, M3 default since 2026-09-30) = `best2`
-// (runs/2026_9_29_mg_final_bench_c3/c3_final_bench.sh, `grid=(...)` block;
-// __docs/2026_09_29_grid_multigrid_experimentation.md §5) with ONE change: the fine
-// post-smoother runs 4 GCR steps instead of 8 (probe SMOOTHER_NSTEP=4). At C3 it takes more
-// outer iterations (38 vs 33) but each is cheaper: 3.05 s vs 3.19 s per Mpc solve (ledger
-// L172). Every other default below is best2's. GRID_MG_SMOOTHER_NSTEP=8 restores best2 (the M2
-// validation runs of 2026-09-29 used it).
+// The defaults are the recipe Recipe() calls GMG3. It differs from the one it calls best2 only
+// in the fine post-smoother, 4 GCR steps instead of 8: more outer iterations, each cheaper.
+// GRID_MG_SMOOTHER_NSTEP=8 gives best2.
 //
 // GridMGParams::from_env() is the ONLY place in the grid_mg/ code that reads the environment.
 // Unset variable = the default below. A malformed value, or a GRID_MG_* variable this file
 // does not know (a typo would otherwise be silently ignored), aborts with a message.
-//
-// Two differences from the probe's best2/GMG3 rows, both from the spec:
-//   * the hierarchy coarsens SchurDiagMooeeOperator (the operator the HMC action solves),
-//     not the probe's SCHUR=one; the One route is deferred (spec §6);
-//   * the outer restart cap is 1000 GCR cycles (the benchmark ran MAXITER=200).
 
 #pragma once
 
@@ -43,7 +32,7 @@ extern char **environ;
 namespace Grid {
 
 // Level-1 null vectors, COMPILE-TIME: a template argument of the Aggregation and of the coarse
-// matrix, so changing it needs a rebuild (-DGRID_MG_NBASIS=<n>, as the probe's PROBE_NBASIS).
+// matrix, so changing it needs a rebuild (-DGRID_MG_NBASIS=<n>).
 // Gamma5-doubled to 2*kNbasis = 48 coarse dof per block (QUDA: n_vec 24 x spin_block_size 2).
 #ifndef GRID_MG_NBASIS
 #define GRID_MG_NBASIS 24
@@ -59,10 +48,10 @@ struct GridMGParams {
   // ---- coarse stencils (upstream's NonLocalStencilGeometry4D: shifts in {-1,0,1}^4 with at
   // most `hops` nonzero entries) ----
   // GRID_MG_STENCIL (level 1) / GRID_MG_STENCIL2 (level 2) = nearest | exact.
-  //   nearest (default, hops 1 = NearestStencilGeometry4D, 9 points), as best2's STENCIL_HOPS=1:
+  //   nearest (default, hops 1 = NearestStencilGeometry4D, 9 points):
   //     the level-1 operator drops the diagonal block couplings of the 2-hop Schur operator
-  //     (M_oe M_ee^-1 M_eo reaches +-mu+-nu), so its Galerkin defect is a few 1e-2; a 9-point
-  //     level 2 of a 9-point level 1 is exact.
+  //     (M_oe M_ee^-1 M_eo reaches +-mu+-nu), so it is not the exact Galerkin projection; a
+  //     9-point level 2 of a 9-point level 1 is exact.
   //   exact (hops 2 = NextToNearestStencilGeometry4D, 33 points; fewer in a dimension of extent
   //     2): the level-1 operator holds every block coupling of the Schur operator, for blocks of
   //     at least 2 sites per dimension, so it is its exact Galerkin projection; level 2 of a
@@ -71,55 +60,55 @@ struct GridMGParams {
   int stencil2_hops = 1;
 
   // ---- aggregation blocks (physical sites; block[0] must be even on the red-black grid) ----
-  Coordinate block;   // GRID_MG_BLOCK   default 4.4.4.4 (probe BLOCK)
-  Coordinate block2;  // GRID_MG_BLOCK2  default 2.3.3.3 (probe BLOCK2), in level-1 sites
+  Coordinate block;   // GRID_MG_BLOCK   default 4.4.4.4
+  Coordinate block2;  // GRID_MG_BLOCK2  default 2.3.3.3, in level-1 sites
 
   // ---- level-1 null vectors: GCR inverse iteration on the fp32 Schur operator ----
-  RealD subspace_tol = 1.0e-3;  // GRID_MG_SUBSPACE_TOL      (SUBSPACE_TOL)
-  int subspace_rounds = 3;      // GRID_MG_SUBSPACE_ROUNDS   (SUBSPACE_ROUNDS)
-  int subspace_mmax = 10;       // GRID_MG_SUBSPACE_MMAX     (SUBSPACE_MMAX)
-  int subspace_nstep = 10;      // GRID_MG_SUBSPACE_NSTEP    (probe passes SUBSPACE_MMAX here)
-  int subspace_maxiter = 30;    // GRID_MG_SUBSPACE_MAXITER  (SUBSPACE_MAXITER)
+  RealD subspace_tol = 1.0e-3;  // GRID_MG_SUBSPACE_TOL
+  int subspace_rounds = 3;      // GRID_MG_SUBSPACE_ROUNDS
+  int subspace_mmax = 10;       // GRID_MG_SUBSPACE_MMAX
+  int subspace_nstep = 10;      // GRID_MG_SUBSPACE_NSTEP
+  int subspace_maxiter = 30;    // GRID_MG_SUBSPACE_MAXITER
   // ---- level-2 null vectors: same generator on the shifted level-1 stencil operator ----
-  RealD l2_subspace_tol = 1.0e-3;  // GRID_MG_L2_SUBSPACE_TOL      (L2_SUBSPACE_TOL)
-  int l2_subspace_rounds = 3;      // GRID_MG_L2_SUBSPACE_ROUNDS   (L2_SUBSPACE_ROUNDS)
-  int l2_subspace_mmax = 10;       // GRID_MG_L2_SUBSPACE_MMAX     (probe hard-codes 10)
-  int l2_subspace_nstep = 10;      // GRID_MG_L2_SUBSPACE_NSTEP    (probe hard-codes 10)
-  int l2_subspace_maxiter = 10;    // GRID_MG_L2_SUBSPACE_MAXITER  (L2_SUBSPACE_MAXITER=10)
+  RealD l2_subspace_tol = 1.0e-3;  // GRID_MG_L2_SUBSPACE_TOL
+  int l2_subspace_rounds = 3;      // GRID_MG_L2_SUBSPACE_ROUNDS
+  int l2_subspace_mmax = 10;       // GRID_MG_L2_SUBSPACE_MMAX
+  int l2_subspace_nstep = 10;      // GRID_MG_L2_SUBSPACE_NSTEP
+  int l2_subspace_maxiter = 10;    // GRID_MG_L2_SUBSPACE_MAXITER
 
   // ---- fine post-smoother: PGCR on Mpc + smoother_shift ----
-  RealD smoother_shift = 0.01;  // GRID_MG_SMOOTHER_SHIFT    (probe hard-codes 0.01)
-  RealD smoother_tol = 0.1;     // GRID_MG_SMOOTHER_TOL      (SMOOTHER_TOL)
-  int smoother_maxiter = 1;     // GRID_MG_SMOOTHER_MAXITER  (SMOOTHER_MAXITER)
-  int smoother_mmax = 1;        // GRID_MG_SMOOTHER_MMAX     (SMOOTHER_MMAX)
-  // GMG3: 4 fine post-smoother steps (best2 ran 8; the only GMG3 change, see the file header).
-  int smoother_nstep = 4;       // GRID_MG_SMOOTHER_NSTEP    (SMOOTHER_NSTEP; best2 = 8)
+  RealD smoother_shift = 0.01;  // GRID_MG_SMOOTHER_SHIFT
+  RealD smoother_tol = 0.1;     // GRID_MG_SMOOTHER_TOL
+  int smoother_maxiter = 1;     // GRID_MG_SMOOTHER_MAXITER
+  int smoother_mmax = 1;        // GRID_MG_SMOOTHER_MMAX
+  // 4 fine post-smoother steps (8 = the recipe Recipe() calls best2, see the file header).
+  int smoother_nstep = 4;       // GRID_MG_SMOOTHER_NSTEP
 
   // ---- level 1: PGCR solve on the coarse Mpc + coarse_shift ----
-  RealD coarse_shift = 0.001;  // GRID_MG_COARSE_SHIFT    (probe hard-codes 0.001)
-  RealD coarse_tol = 0.2;      // GRID_MG_COARSE_TOL      (COARSE_TOL)
-  int coarse_maxiter = 1;      // GRID_MG_COARSE_MAXITER  (COARSE_MAXITER)
-  int coarse_mmax = 12;        // GRID_MG_COARSE_MMAX     (COARSE_MMAX)
-  int coarse_nstep = 12;       // GRID_MG_COARSE_NSTEP    (COARSE_NSTEP)
+  RealD coarse_shift = 0.001;  // GRID_MG_COARSE_SHIFT
+  RealD coarse_tol = 0.2;      // GRID_MG_COARSE_TOL
+  int coarse_maxiter = 1;      // GRID_MG_COARSE_MAXITER
+  int coarse_mmax = 12;        // GRID_MG_COARSE_MMAX
+  int coarse_nstep = 12;       // GRID_MG_COARSE_NSTEP
 
   // ---- level 2 (preconditions the level-1 solve with a V-cycle); coarse2_tol..nstep are the
   //      GCR coarsest level's (the dense coarsest level is an exact solve) ----
-  RealD coarse2_shift = 0.001;   // GRID_MG_COARSE2_SHIFT          (probe hard-codes 0.001)
-  RealD l1_smoother_tol = 0.1;   // GRID_MG_L1_SMOOTHER_TOL        (L2_SMOOTHER_TOL)
-  int l1_smoother_maxiter = 1;   // GRID_MG_L1_SMOOTHER_MAXITER    (probe hard-codes 1)
-  int l1_smoother_mmax = 1;      // GRID_MG_L1_SMOOTHER_MMAX       (probe hard-codes 1)
-  int l1_smoother_nstep = 2;     // GRID_MG_L1_SMOOTHER_NSTEP      (L2_SMOOTHER_NSTEP)
-  RealD coarse2_tol = 0.2;       // GRID_MG_COARSE2_TOL            (L2_COARSE_TOL)
-  int coarse2_maxiter = 1;       // GRID_MG_COARSE2_MAXITER        (L2_COARSE_MAXITER)
-  int coarse2_mmax = 4;          // GRID_MG_COARSE2_MMAX           (L2_COARSE_MMAX)
-  int coarse2_nstep = 4;         // GRID_MG_COARSE2_NSTEP          (L2_COARSE_NSTEP)
+  RealD coarse2_shift = 0.001;   // GRID_MG_COARSE2_SHIFT
+  RealD l1_smoother_tol = 0.1;   // GRID_MG_L1_SMOOTHER_TOL
+  int l1_smoother_maxiter = 1;   // GRID_MG_L1_SMOOTHER_MAXITER
+  int l1_smoother_mmax = 1;      // GRID_MG_L1_SMOOTHER_MMAX
+  int l1_smoother_nstep = 2;     // GRID_MG_L1_SMOOTHER_NSTEP
+  RealD coarse2_tol = 0.2;       // GRID_MG_COARSE2_TOL
+  int coarse2_maxiter = 1;       // GRID_MG_COARSE2_MAXITER
+  int coarse2_mmax = 4;          // GRID_MG_COARSE2_MMAX
+  int coarse2_nstep = 4;         // GRID_MG_COARSE2_NSTEP
 
   // ---- outer: fp64 MrhsPGCRNonHermitian on the action's own linop; tol from the action ----
-  int outer_maxiter = 1000;  // GRID_MG_OUTER_MAXITER  restart cycles (probe MAXITER)
-  int outer_mmax = 6;        // GRID_MG_OUTER_MMAX     (OUTER_MMAX)
-  int outer_nstep = 6;       // GRID_MG_OUTER_NSTEP    (OUTER_NSTEP)
+  int outer_maxiter = 1000;  // GRID_MG_OUTER_MAXITER  restart cycles
+  int outer_mmax = 6;        // GRID_MG_OUTER_MMAX
+  int outer_nstep = 6;       // GRID_MG_OUTER_NSTEP
 
-  // ---- rebuild cadence (the hybrid's two tiers) ----
+  // ---- rebuild cadence (two tiers) ----
   // Soft: an Mpc solve needing >= threshold_count outer iterations marks the soft action
   // (GRID_MG_SOFT_ACTION below, a warm refresh by default) pending, executed at the
   // hierarchy's next SetGauge.
@@ -128,18 +117,15 @@ struct GridMGParams {
   // still bad => GRID_ASSERT.
   RealD rsd_tol_factor = 8.0;  // GRID_MG_RSD_TOL_FACTOR
 
-  // ---- refresh modes (branch mg-refresh-modes-v2) ----
-  // Plan: __docs/2026_12_03_mg_refresh_modes_plan.md. Three ways to renew the setup on a new
+  // ---- refresh modes ----
+  // Three ways to renew the setup on a new
   // gauge field, by strength: recoarsen (vectors kept, coarse operators rebuilt), refresh (the
   // level-1 vectors improved from the old ones by warm inverse iteration, then everything
   // coarsened again), rebuild (the cold build from noise). The hard tier always rebuilds.
-  // Default since branch mg-rf-default (2026-12-05) is RF: a refresh on the soft trigger
-  // (soft_action) and a cold rebuild at the start of every trajectory (traj_reset); at 48^3 it
-  // took 9.8% less time per trajectory than A, with the same physics, and passed the
-  // reversibility test. A, the behaviour without the modes and the default until then (a
-  // rebuild on the soft trigger, the setup carried from one trajectory to the next), is
-  // GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0. The other defaults below are the
-  // behaviour without the modes.
+  // Default: a refresh on the soft trigger (soft_action) and a cold rebuild at the start of
+  // every trajectory (traj_reset). GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0 gives the
+  // behaviour without the modes (a rebuild on the soft trigger, the setup carried from one
+  // trajectory to the next). The other defaults below are the behaviour without the modes.
   enum Action { kRecoarsen = 1, kRefresh = 2, kRebuild = 3 };  // ordered by strength
   static const char *ActionName(int a)
   {
@@ -191,8 +177,8 @@ struct GridMGParams {
 
   // Which recipe the effective values are: the GMG3 defaults, best2 (GMG3 with the 8-step fine
   // smoother), or anything else. GRID_MG_VERBOSE is logging, not recipe, and is ignored. The
-  // refresh-mode switches are part of the values, so an A run (GRID_MG_SOFT_ACTION=rebuild
-  // GRID_MG_TRAJ_RESET=0) is "custom".
+  // refresh-mode switches are part of the values, so a run with GRID_MG_SOFT_ACTION=rebuild
+  // GRID_MG_TRAJ_RESET=0 is "custom".
   std::string Recipe() const
   {
     GridMGParams d;
@@ -239,8 +225,8 @@ struct GridMGParams {
   }
 
   // The refresh-mode switches set to a non-default value, as "NAME=value ..." (empty = none),
-  // for the hierarchy's banner: nothing for the RF default, "GRID_MG_SOFT_ACTION=rebuild
-  // GRID_MG_TRAJ_RESET=0" for A.
+  // for the hierarchy's banner: nothing for the defaults, "GRID_MG_SOFT_ACTION=rebuild
+  // GRID_MG_TRAJ_RESET=0" for the behaviour without the modes.
   std::string RefreshModesSet() const
   {
     const GridMGParams d;

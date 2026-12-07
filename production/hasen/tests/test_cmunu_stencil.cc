@@ -1,6 +1,6 @@
-// test_cmunu_stencil.cc  (pure-Grid HMC, item D acceptance test)
+// test_cmunu_stencil.cc  (acceptance test of the clover insertion variants)
 //
-// Standalone check of src/clover_force/clover_cmunu.h against the stock clover insertion
+// Standalone check of hasen/clover_cmunu.h against the stock clover insertion
 // WilsonCloverHelpers<WilsonImplR>::Cmunu (the 31-Cshift chain) it replaces, before any HMC run.
 // Random SU(3) links (scaled by -0.5, the operator's doubled-link normalisation; irrelevant to
 // the algebra) and six random gaussian colour-matrix lambdas, one per unordered pair as the
@@ -11,24 +11,24 @@
 //   3. The callers' whole pass, force_mu = - sum_nu f_{mu nu} Cmunu(...), chain vs each variant.
 //   4. STAGE 2 (HASEN_GRID_CLOVER_STENCIL=1): CloverCmunuStencil::ForceMu, the same pass as one
 //      PaddedCell exchange per field + site-local kernels; max |diff| and rel per force_mu.
-//   5. (force work plan 12-03) padded_stout.h: PaddedSmearedConfiguration vs the stock
+//   5. padded_stout.h: PaddedSmearedConfiguration vs the stock
 //      SmearedConfiguration, smeared links and smeared_force of a random force, 1 and 2 levels.
-//   6. (force work plan 12-03) max_local_norm.h: HasenMaxLocalNorm2Device vs maxLocalNorm2.
+//   6. max_local_norm.h: HasenMaxLocalNorm2Device vs maxLocalNorm2.
 // Expect max |diff| = 0 for both stages (bit-identical; stage 2 through its Opaque barriers).
 // PASS needs stage 1 exact, |ref| > 0, no NaN, and stage 2 within 1e-14 relative on every
-// force_mu (the brief's bound if not exact; the line says "(exact)" when max |diff| = 0).
+// force_mu (the bound if not exact; the line says "(exact)" when max |diff| = 0).
 // Timings (s per 12-pair pass, mean of --reps): chain, full miss, full hit, lean miss, lean hit,
 // stage 2 with a link miss and a link hit.
-// Comms measurement for stage 2 (the brief asks for it whatever is decided): one Cshift of a
+// Comms timing for stage 2: one Cshift of a
 // colour-matrix field per direction and sign, vs one PaddedCell Exchange / ExchangePeriodic at
 // depth 1 and 2, and the GeneralLocalStencil table build for the 27-point depth-1 footprint.
 //
-// Usage (inside an allocation, 4 GPUs, one rank per GPU; run_test_grid_mg.sh with BIN= works):
-//   test_cmunu --grid 16.16.16.48 --mpi 1.1.2.2 [--reps 3]
+// Usage (4 GPUs, one rank per GPU):
+//   test_cmunu_stencil --grid 16.16.16.48 --mpi 1.1.2.2 [--reps 3]
 
 #include <Grid/Grid.h>
 
-#include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>  // build_test_fused_clover.sh checks this header
+#include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
 #include <Grid/qcd/action/pseudofermion/hasen/clover_cmunu.h>
 #include <Grid/qcd/action/pseudofermion/hasen/padded_stout.h>
 #include <Grid/qcd/action/pseudofermion/hasen/max_local_norm.h>

@@ -75,6 +75,9 @@ public:
     conformable(fcbgrid,U.Grid());
     conformable(fcbgrid,V.Grid());
 
+    // Inputs on either parity for a checkerboarded force (input_odd picks the
+    // derivative pieces below). The !CheckerboardedForce() branch still assumes
+    // Odd inputs: an Even input there gives MoeDeriv/MeoDeriv the wrong parities.
     GRID_ASSERT(U.Checkerboard()==V.Checkerboard());
     const bool input_odd = (U.Checkerboard()==Odd);
 
@@ -135,6 +138,8 @@ public:
     conformable(fcbgrid,U.Grid());
     conformable(fcbgrid,V.Grid());
 
+    // Either parity for a checkerboarded force; the !CheckerboardedForce()
+    // branch still assumes Odd inputs, as in MpcDeriv.
     GRID_ASSERT(U.Checkerboard()==V.Checkerboard());
     const bool input_odd = (V.Checkerboard()==Odd);
 

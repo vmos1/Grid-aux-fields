@@ -1,5 +1,5 @@
 #pragma once
-// gauge_fingerprint.h  (pure-Grid HMC, M3)
+// gauge_fingerprint.h
 //
 // A cheap identity test for a gauge-like field, so a solver can skip a redundant fp32
 // ImportGauge (MixedPrecCGRungSolver, mixed_cg_rung_solver.h) or decide whether the Grid

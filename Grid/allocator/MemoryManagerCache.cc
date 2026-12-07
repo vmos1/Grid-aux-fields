@@ -7,8 +7,7 @@ NAMESPACE_BEGIN(Grid);
 static char print_buffer [ MAXLINE ];
 
 // The message is formatted only when its stream is on. These sit on every view open and close
-// (about six per view), and an snprintf whose result goes to a stream that is off costs 75 to
-// 270 ns each.
+// (about six per view), and an snprintf whose result goes to a stream that is off is wasted.
 #define mprintf(...) do { if ( GridLogMemory.isActive() ) { snprintf (print_buffer,MAXLINE, __VA_ARGS__ ); std::cout << GridLogMemory << print_buffer << std::endl; } } while(0)
 #define dprintf(...) do { if ( GridLogDebug.isActive()  ) { snprintf (print_buffer,MAXLINE, __VA_ARGS__ ); std::cout << GridLogDebug  << print_buffer << std::endl; } } while(0)
 //#define dprintf(...) 

@@ -1,9 +1,5 @@
 #pragma once
-// rung_solver_base.h  (pure-Grid HMC, M2)
-//
-// Renamed copy of the Grid-TXQCD fork's Grid/algorithms/iterative/QudaRungSolverBase.h
-// (fork commit 0ed7c199, 2026-07-14), which has no QUDA dependency: QudaRungSolverBase ->
-// RungSolverBase, comment rewritten, code otherwise identical. See src/grid_mg/PROVENANCE.md.
+// rung_solver_base.h
 //
 // Common interface for a rung solver that fills a TwoFlavourSchurCloverRatioAction's
 // DerivativeSolver/ActionSolver slots (TwoFlavourSchurCloverRatioActionRungSolver, in

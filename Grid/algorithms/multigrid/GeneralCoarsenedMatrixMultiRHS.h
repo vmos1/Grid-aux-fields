@@ -820,8 +820,7 @@ public:
   // temporary and `= Zero()` assigns, and both are generic Lattice kernels
   // that hold whole nbasis x nbasis site matrices per thread when the coarse
   // space is unvectorised -- a 36 KB stack frame at nbasis 48, which CUDA
-  // then reserves for every thread of the GPU (~7.6 GB on an A100) for the
-  // rest of the run.  Zero is all-bits-zero for complex scalars.
+  // then reserves for every thread of the GPU for the rest of the run.  Zero is all-bits-zero for complex scalars.
   ///////////////////////////////////////////////////////////////////////////
   void ZeroedCoarseMatrices(std::vector<CoarseMatrix> &A,int n,GridBase *CoarseGrid)
   {

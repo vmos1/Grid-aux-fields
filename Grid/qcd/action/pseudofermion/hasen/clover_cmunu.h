@@ -1,15 +1,14 @@
 #pragma once
-// clover_cmunu.h  (pure-Grid HMC, item D: the clover derivative without the 372-Cshift chain)
+// clover_cmunu.h  (the clover derivative without the 372-Cshift chain)
 //
 // The clover insertion C_{mu nu}[lambda] of the clover force, WilsonCloverHelpers<Impl>::Cmunu
-// (staged stock tree Grid/qcd/action/fermion/WilsonCloverHelpers.h:42-79; both standard clover
-// helpers forward to it, CloverHelpers.h:97-99 and 224-226), is called only from project code:
-// FusedCloverForce::FinishLinks (fused_clover_force.h) and the carried
+// (both standard clover helpers forward to it, CloverHelpers::Cmunu and
+// CompactCloverHelpers::Cmunu). The replacements here are used by
+// FusedCloverForce::FinishLinks (fused_clover_force.h) and
 // QCDLogDetCompactCloverEOAction::deriv_cpu / deriv_gpu, 12 ordered (mu,nu) pairs per pass.
-// Spec: __docs/2026_09_30_pure_grid_force_cost_analysis.md sections 2, 6 and 7.6 (item D).
 //
 // The chain, per (mu,nu), with Cshift(f,mu,+1)(x) = f(x+mu) and the PeriodicGaugeImpl shifts
-// (CovariantCshift.h:41-73: CovShiftForward(L,mu,f) = L*Cshift(f,mu,+1), CovShiftBackward(L,mu,f)
+// (CovariantCshift.h: CovShiftForward(L,mu,f) = L*Cshift(f,mu,+1), CovShiftBackward(L,mu,f)
 // = Cshift(adj(L)*f,mu,-1), CovShiftIdentityBackward(L,mu) = Cshift(adj(L),mu,-1),
 // ShiftStaple(L,mu) = Cshift(L,mu,+1)) has 31 Cshifts, 372 per pass. 14 of the 31 do not
 // involve lambda; they are products of links only:
@@ -21,31 +20,32 @@
 // With them cached a pass needs 17 lambda-dependent Cshifts per pair, 204 per pass (1.82x fewer).
 //
 // Stage 1, HASEN_GRID_CLOVER_STAPLE_CACHE=1 (read once, on iff the value starts with '1';
-// default off, and then nothing here is constructed and the callers run the stock Cmunu):
+// default off, and then nothing here is constructed and the callers run
+// WilsonCloverHelpers::Cmunu):
 // one process-wide cache per Impl holding a, b, d, e, g for the LAST link set seen, keyed
 // exactly as import_guard.h keys its skip: a shadow copy of the four link fields and
 // norm2(U[mu] - shadow[mu]) == 0 for every mu (device-side; reuse only on exact equality,
 // otherwise rebuild). The callers pass the operator's own links (PeekIndex of FermOp.Umu, the
 // doubled -0.5*U with the boundary phases), which every fermion monomial and log-det of one
 // integrator level step shares, so the cache is rebuilt once per distinct gauge field and
-// reused by the other passes at that field (seven per light-level step at base+G).
+// reused by the other passes at that field.
 //
 // Numerics: BIT-IDENTICAL to the chain. Each cached field is computed by the same Impl call on
-// the same arguments as the sub-expression it replaces, and Cached::Cmunu below is the stock
-// body statement by statement with those sub-expressions substituted (same products, same
-// association, same `out = C1+; += C2+; += C3+; += C4+; -= C1-; -= C2-; -= C3-; -= C4-`).
-// Checked by test_cmunu_stencil.cc (max |diff| = 0 for all 12 pairs) and the 16^3 smokes.
+// the same arguments as the sub-expression it replaces, and Cached::Cmunu below is the
+// WilsonCloverHelpers::Cmunu body statement by statement with those sub-expressions substituted
+// (same products, same association,
+// same `out = C1+; += C2+; += C3+; += C4+; -= C1-; -= C2-; -= C3-; -= C4-`).
 //
-// Memory (colour-matrix fields of the full grid, 96 MB each per GPU at 48^3x96 on 16 GPUs):
-// full mode 4 a + 12 x (b, d, e, g) = 52 fields + 4 shadows = 56 fields (~5.3 GB per GPU);
+// Memory (colour-matrix fields of the full grid):
+// full mode 4 a + 12 x (b, d, e, g) = 52 fields + 4 shadows = 56 fields;
 // HASEN_GRID_CLOVER_STAPLE_CACHE_LEAN=1 (read only with the cache on) keeps a, d, g only and
-// recomputes b and e in each call (2 more Cshifts per pair, 228 per pass): 28 + 4 = 32 fields
-// (~3.1 GB per GPU). Both modes are bit-identical to the chain.
+// recomputes b and e in each call (2 more Cshifts per pair, 228 per pass): 28 + 4 = 32 fields.
+// Both modes are bit-identical to the chain.
 //
 // Also here: CloverSetCheckerboard, the host setCheckerboard of the clover-force assembly
 // replaced by Grid's device-side acceleratorSetCheckerboard (Lattice_transfer.h) under
-// HASEN_GRID_DEVICE_CB=1, read exactly as patch 06 reads it in EvenOddSchurDifferentiable.h
-// (AssembleForce), so that one switch means one thing. Copy only: bit-identical.
+// HASEN_GRID_DEVICE_CB=1, read exactly as EvenOddSchurDifferentiable.h (AssembleForce) reads
+// it, so that one switch means one thing. Copy only: bit-identical.
 
 #include <Grid/Grid.h>
 
@@ -70,7 +70,7 @@ inline bool CloverStapleCacheLean()
   return on;
 }
 
-// setCheckerboard(full, half), or its device-side twin under HASEN_GRID_DEVICE_CB=1 (patch 06).
+// setCheckerboard(full, half), or its device-side twin under HASEN_GRID_DEVICE_CB=1.
 template <class vobj>
 inline void CloverSetCheckerboard(Lattice<vobj> &full, const Lattice<vobj> &half)
 {
@@ -122,8 +122,8 @@ class CloverStapleCache {
     return same;
   }
 
-  // WilsonCloverHelpers<Impl>::Cmunu(U, lambda, mu, nu) with the cached link products: the
-  // stock statements, the lambda-independent sub-expressions read from the cache.
+  // WilsonCloverHelpers<Impl>::Cmunu(U, lambda, mu, nu) with the cached link products: its
+  // statements, the lambda-independent sub-expressions read from the cache.
   GaugeLinkField Cmunu(const std::vector<GaugeLinkField> &U, const GaugeLinkField &lambda, int mu, int nu) const
   {
     conformable(lambda.Grid(), U[0].Grid());
@@ -140,7 +140,7 @@ class CloverStapleCache {
   }
 
  private:
-  // WilsonCloverHelpers.h:44-78 with a, b, d, e, g substituted (header).
+  // The body of WilsonCloverHelpers<Impl>::Cmunu with a, b, d, e, g substituted (header).
   static GaugeLinkField Body(const std::vector<GaugeLinkField> &U, const GaugeLinkField &lambda, int mu, int nu,
                              const GaugeLinkField &a, const GaugeLinkField &b, const GaugeLinkField &d,
                              const GaugeLinkField &e, const GaugeLinkField &g)
@@ -228,7 +228,7 @@ class CloverStapleCache {
     }
   }
 
-  // The 14 lambda-independent shifts of each pair, by the stock calls (header).
+  // The 14 lambda-independent shifts of each pair, by the same Impl calls as Cmunu (header).
   void Build(const std::vector<GaugeLinkField> &U)
   {
     for (int nu = 0; nu < Nd; nu++) a_[nu] = Impl::CovShiftIdentityBackward(U[nu], nu);
@@ -253,7 +253,8 @@ class CloverStapleCache {
 // Stage 2, HASEN_GRID_CLOVER_STENCIL=1 (read once; default off): the callers' whole clover loop
 //   force_mu[mu] = 0;  for nu != mu (ascending):  force_mu[mu] -= sf[mu][nu] * Cmunu(U, lambda_k, mu, nu)
 // as ONE halo exchange per input field and site-local kernels, with Grid's own machinery for
-// this (what the gauge action uses for its rectangle staples, WilsonLoops.h:1123-1330):
+// this (what the gauge action uses for its padded staples, WilsonLoops::StaplePaddedAll and
+// RectStaplePaddedAll):
 // PaddedCell + GeneralLocalStencil + accelerator_for.
 //   * Footprint: writing every Cshift out (Cshift(f,mu,+1)(x) = f(x+mu)), the eight terms of
 //     pair (mu,nu) read U_nu at x, x+mu, x-nu, x+mu-nu, U_mu at x+nu, x-nu, and lambda at x,
@@ -269,14 +270,12 @@ class CloverStapleCache {
 //     chain's accumulation order and caller update (f = f - sf * out). Then Extract.
 // Numerics: BIT-IDENTICAL to the chain. The same IEEE operations on the same values, in
 // registers instead of through memory, with an optimisation barrier (Opaque) at each of the
-// chain's kernel boundaries. Without the barriers the fused kernel differed from the chain by
-// 1.2e-16 relative on every force_mu (nvcc folded adj() negations into the products and paired
-// the multiply-adds differently); with them max |diff| = 0 (test_cmunu_stencil.cc, runs
-// d_cmunu16s3 vs d_cmunu16s4) at unchanged speed.
-// Memory per GPU at 48^3x96 on 16 GPUs (padded local 48.26.26.26, 121 MB per padded colour
-// matrix): persistent 4 padded links + 4 shadows + the 27-point table (16 B per point per padded
-// outer site, 91 MB) = 0.96 GB; transient per pass 6 padded lambdas + 1 padded output + the
-// exchange temporaries, ~1.1 GB.
+// chain's kernel boundaries. Without the barriers nvcc folds adj() negations into the products
+// and pairs the multiply-adds differently, and the result differs from the chain at rounding
+// level.
+// Memory: persistent 4 padded links + 4 shadows + the 27-point table (one GeneralStencilEntry
+// per point per padded outer site); transient per pass 6 padded lambdas + 1 padded output + the
+// exchange temporaries.
 // Callers: FusedCloverForce::FinishLinks and the log-det deriv_gpu (deriv_cpu, the non-default
 // path, has 12 lambdas built inside its loop and keeps the chain / stage 1). With both gates on,
 // the stencil path is used and the staple cache is not touched.
@@ -312,8 +311,8 @@ class CloverCmunuStencil {
   // treat the value as unknown, exactly as a value the chain writes to a field and reads back in
   // its next kernel. Without it the fused kernel let nvcc fold adj() negations and pair the
   // multiply-adds (FMA contraction, nvcc's default) differently from the chain's one-product
-  // kernels: measured 1.2e-16 relative on every force_mu at 16^3 (run d_cmunu16s3). Device
-  // code only (empty PTX asm with a read-write .f64 operand); a no-op on the host pass.
+  // kernels, a rounding-level difference. Device code only (empty PTX asm with a read-write
+  // .f64 operand); a no-op on the host pass.
   template <class M>
   static accelerator_inline M Opaque(const M &in)
   {

@@ -89,8 +89,8 @@ public:
     this->_entries_p = &_entries[0];
 
     // Fill the table on the host and copy it to the device once at the end:
-    // a per-entry acceleratorPut is one synchronous small memcpy per entry
-    // (~1e8 of them for the depth-2 padded gauge-force workspace at 48^3x96).
+    // a per-entry acceleratorPut is one synchronous small memcpy per entry,
+    // npoints*osites of them.
     std::vector<GeneralStencilEntry> entries_host(npoints*osites);
 
     thread_for(site, osites, {

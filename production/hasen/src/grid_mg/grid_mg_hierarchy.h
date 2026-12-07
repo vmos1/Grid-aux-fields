@@ -1,10 +1,9 @@
-// grid_mg_hierarchy.h  (pure-Grid HMC: the fp32 three-level multigrid as a rung solver)
+// grid_mg_hierarchy.h  (the fp32 three-level multigrid as a rung solver)
 //
 // GridMGHierarchy: the fp32 three-level multigrid preconditioner of the HMC's light-quark ratio
 // rungs, built on ONE fp32 compact-clover operator (the donor mass) and used by fp64 outer
 // solves of the rungs' Schur operators. One hierarchy per donor mass; rungs that share it use
-// it unchanged (the hybrid's model). M2 design: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md
-// §2 item 4; the coarse levels are upstream Grid's current multigrid classes.
+// it unchanged. The coarse levels are upstream Grid's current multigrid classes.
 //
 // Who does what:
 //   this class           the gauge field (fp64 U -> persistent fp32 copy -> opF), generations,
@@ -23,20 +22,19 @@
 //   SetGauge(U)  fp64 U -> persistent fp32 UmuF (persistent precision-change map), then
 //                opF.ImportGauge(UmuF); ++generation. A hierarchy that is not built yet, or has
 //                a soft-tier rebuild pending, is marked needs-build. Nothing else: the coarse
-//                levels stay frozen between rebuilds (the hybrid's "thin update").
-//   SetGaugeIfNew(U)  (M3, the MG heatbath) imports U only if the CURRENT generation's import
+//                levels stay frozen between rebuilds (a "thin update").
+//   SetGaugeIfNew(U)  (the MG heatbath) imports U only if the CURRENT generation's import
 //                was not of U: the gauge fingerprint (gauge_fingerprint.h) of U and of opF's
 //                doubled links are recorded per generation once TrackGauge() is on; a
 //                fingerprint recorded at an older generation never counts. TrackGauge() off
-//                (every run without HASEN_GRID_MG_HEATBATH_RUNGS) = SetGauge exactly as in M2.
+//                (every run without HASEN_GRID_MG_HEATBATH_RUNGS) = plain SetGauge.
 //   Build()      frees the previous coarse levels, reseeds the setup RNG from params.seed, makes
 //                the level-1 near-null vectors, hands them to UpstreamMGHierarchy::Build (its
 //                transfer keeps its own copy) and frees them. A build is a pure function of the
 //                current gauge field and the parameters. Grids and RNGs are created once in the
 //                constructor and reused.
 //
-// Refresh modes (branch mg-refresh-modes-v2, switches in grid_mg_params.h, plan
-// __docs/2026_12_03_mg_refresh_modes_plan.md). The solver calls Prepare() before every solve; it
+// Refresh modes (switches in grid_mg_params.h). The solver calls Prepare() before every solve; it
 // runs whichever setup action is due:
 //   rebuild    Build(), the cold build above: first solve, hard tier (always), GRID_MG_TRAJ_RESET
 //              (NoteTrajectoryEnd, from a driver observable; on by default), or the soft tier
@@ -50,14 +48,9 @@
 // The soft tier escalates one step when its trigger comes within GRID_MG_ESCALATE_WITHIN gauge
 // updates of a weaker action (SoftAction). Each action logs one line ("build #", "recoarsen #",
 // "refresh #") with its cost split, and a GRID_MG_MEM_LOG line at its end, numbered by setup
-// action. The defaults are RF (branch mg-rf-default, 2026-12-05): refresh on the soft trigger,
-// cold rebuild at every trajectory start. GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0, the
-// other switches at their defaults, is A = the code path without the modes.
-//
-// The multigrid this class used to build itself on Grid's deprecated classes
-// (DeprecatedGeneralCoarsenedMatrix with the probe's FlexibleGCR / MGPreconditioner chain, the
-// former default) was removed on branch mg-cleanup (2026-12-03); it stays reachable at the
-// fork's tag on commit 8b076175.
+// action. The defaults: refresh on the soft trigger, cold rebuild at every trajectory start.
+// GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0, the other switches at their defaults, is the
+// code path without the modes.
 //
 // Lifetimes: UpstreamMGHierarchy references schurF_ and counts_, so it is declared after them
 // and destroyed before them. The OpCounts object is per hierarchy (never share one between
@@ -232,11 +225,11 @@ class GridMGHierarchy {
   void SetGauge(const LatticeGaugeField &U)
   {
     ImportGaugeF(U);
-    if (track_gauge_) RecordGauge(GaugeTraceFingerprint(U));  // M3 only; off = the M2 path
+    if (track_gauge_) RecordGauge(GaugeTraceFingerprint(U));  // only after TrackGauge()
     if (params_.diag_hmc) DiagAfterImport(U, "SetGauge");
   }
 
-  // ---- M3: gauge identity per generation (the MG heatbath, HASEN_GRID_MG_HEATBATH_RUNGS) ----
+  // ---- gauge identity per generation (the MG heatbath, HASEN_GRID_MG_HEATBATH_RUNGS) ----
   // From now on every import records the fingerprint of U and of opF's doubled links, tagged
   // with the generation it produced. Call before the first SetGauge (the driver does, when it
   // builds the heatbath solvers); an earlier untracked generation simply never matches.
@@ -295,9 +288,9 @@ class GridMGHierarchy {
         std::vector<int>({p.seed, p.seed + 1, p.seed + 2, p.seed + 3}));
     UV_.reset(new Subspace1(Coarse1F_.get(), RBGridF_, cb_));
     {
-      // A refresh can follow (RefreshReachable): the 24 raw vectors outlive the build in raw1_,
-      // the warm start of the next refresh. Otherwise a local, freed at the end of this block as
-      // before. DestroyLevels above freed the previous raw1_.
+      // A refresh can follow (RefreshReachable): the kNbasis raw vectors outlive the build in
+      // raw1_, the warm start of the next refresh. Otherwise a local, freed at the end of this
+      // block. DestroyLevels above freed the previous raw1_.
       std::unique_ptr<Subspace1Half> local;
       if (p.RefreshReachable())
         raw1_.reset(new Subspace1Half(Coarse1F_.get(), RBGridF_, cb_));
@@ -343,9 +336,9 @@ class GridMGHierarchy {
   // Before every solve: run the setup action that is due, if any. A cold build when there is
   // no hierarchy or one is due (first solve, GRID_MG_TRAJ_RESET); else the soft tier's action
   // (SoftAction); else a scheduled recoarsen (GRID_MG_RECOARSEN_EVERY). With
-  // GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0 (A) and the other refresh switches at their
-  // defaults this is the former `if (!Built() || NeedsBuild()) Build();`: a soft trigger is then
-  // a rebuild at the first solve after the next SetGauge, as before.
+  // GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0 and the other refresh switches at their
+  // defaults this reduces to `if (!Built() || NeedsBuild()) Build();`: a soft trigger is then
+  // a rebuild at the first solve after the next SetGauge.
   void Prepare()
   {
     // GRID_MG_DIAG_HMC: the state of opF before and after the action that is due.
@@ -495,7 +488,7 @@ class GridMGHierarchy {
     return usecond();
   }
 
-  // ---- refresh modes (see grid_mg_params.h and the plan doc) --------------------------------
+  // ---- refresh modes (see grid_mg_params.h) -------------------------------------------------
   // Every setup action ends here: the soft trigger and any scheduled action are consumed, and
   // the escalation and the recoarsen schedule count from this generation.
   void NoteSetupDone(int action)
@@ -510,7 +503,7 @@ class GridMGHierarchy {
   // The soft tier's action: GRID_MG_SOFT_ACTION, raised one step (recoarsen -> refresh ->
   // rebuild) when the trigger came within GRID_MG_ESCALATE_WITHIN gauge updates of the last
   // action and that action was the weaker one: a renewal that did not hold escalates. A
-  // non-escalated rebuild keeps Build's own reason, "pending (soft tier)", as before.
+  // non-escalated rebuild keeps Build's own reason, "pending (soft tier)".
   void SoftAction()
   {
     int action = params_.soft_action;
@@ -607,7 +600,7 @@ class GridMGHierarchy {
     if (p.mem_log >= 1) MemLog(actions_, "end-refresh");
   }
 
-  // The M2 SetGauge body: fp64 U -> persistent fp32 UmuF_ -> import into opF_; ++generation.
+  // The SetGauge body: fp64 U -> persistent fp32 UmuF_ -> import into opF_; ++generation.
   void ImportGaugeF(const LatticeGaugeField &U)
   {
     if (!ws_gauge_) {
@@ -616,7 +609,7 @@ class GridMGHierarchy {
     }
     GRID_ASSERT(U.Grid() == ws_gauge_in_);
     precisionChange(UmuF_, U, *ws_gauge_);
-    // The fork's import dispatch (hasen/fast_import.h): device clover build and inverse when
+    // The import dispatch of hasen/fast_import.h: device clover build and inverse when
     // HASEN_GRID_SHARE_FIELDSTRENGTH / HASEN_GRID_GPU_CLOVER_INV are on, the stock
     // opF_.ImportGauge(UmuF_) when both are off. The doubled links (opF_.Umu) are the stock
     // ones on either path, so the fingerprints of RecordGauge / Carries do not change.
@@ -651,7 +644,7 @@ class GridMGHierarchy {
        << " shared_current " << shared;
     return os.str();
   }
-  // M3: tag the import just made (generation_) with U's fingerprint and opF's doubled links'.
+  // Tag the import just made (generation_) with U's fingerprint and opF's doubled links'.
   void RecordGauge(const GaugeFingerprint &fpU)
   {
     fp_gauge_ = fpU;
@@ -719,7 +712,7 @@ class GridMGHierarchy {
   int last_action_gen_ = 0;
   int recoarsens_ = 0;
   int refreshes_ = 0;
-  // M3 gauge identity (TrackGauge); unused when off.
+  // Gauge identity (TrackGauge); unused when off.
   bool track_gauge_ = false;
   int fp_generation_ = -1;
   GaugeFingerprint fp_gauge_, fp_links_;

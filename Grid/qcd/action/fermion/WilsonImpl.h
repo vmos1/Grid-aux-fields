@@ -168,8 +168,8 @@ public:
 
   inline void InsertForce4D(GaugeField &mat, FermionField &Btilde, FermionField &A,int mu){
     // Runtime gate HASEN_GRID_FUSED_OUTER=1 (default off). Off: the lattice outerProduct builds
-    // the whole spin-colour matrix field (one GPU thread per site doing every SIMD lane; 764 MB
-    // fp64 on a 48x24^3 half grid), TraceIndex sums its spin diagonal, PokeIndex stores it. On:
+    // the whole spin-colour matrix field (one GPU thread per site doing every SIMD lane), then
+    // TraceIndex sums its spin diagonal and PokeIndex stores it. On:
     // one kernel, the 4D twin of InsertForce5D below: each lane sums the colour outer products
     // over spin and writes the colour matrix straight into mat(mu). Same sum order as
     // traceIndex (zero, then spin 0..3).

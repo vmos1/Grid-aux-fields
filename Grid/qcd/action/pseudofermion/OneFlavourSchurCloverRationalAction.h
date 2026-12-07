@@ -4,26 +4,24 @@
 // det(M†M)^{1/2} = det(Mee†Mee)^{1/2} × det(Mpc†Mpc)^{1/2}
 //
 // This action handles: det(Mpc†Mpc)^{1/2} via rational approximation.
-// Paired with QCDLogDetCloverEOAction(nf=1) for the even-even block.
+// Paired with QCDLogDetCompactCloverEOAction (nf=1) for the even-even block.
 //
 // Unlike OneFlavourEvenOddRationalPseudoFermionAction, this does NOT assume ConstEE.
 // The force includes clover corrections (MooDeriv, MeeDeriv chain rule).
 
 #include <Grid/qcd/action/fermion/WilsonCloverFermion.h>
-// A3: every ImportGauge into FermOp goes through the exact-skip guard (HASEN_GRID_IMPORT_SKIP=1,
-// default off = plain ImportGauge). The strange operator is also imported by the MP deriv and by
-// the strange log-det action, all guarded, so the guard sees ALL imports into it (hazard 1).
+// Every ImportGauge into FermOp goes through the exact-skip guard (HASEN_GRID_IMPORT_SKIP=1,
+// default off = plain ImportGauge). The guard must see every import into an operator (hazard 1
+// in import_guard.h), so the other actions that import the same operator must be guarded too.
 #include <Grid/qcd/action/pseudofermion/hasen/import_guard.h>
 
 NAMESPACE_BEGIN(Grid);
 
-// Separate force (MD) approximation and run-time bounds check (2026-10-05, L191; grid_qcd docs
-// 2026_10_02_agent1_pure_grid_physics_review.md s.3-4). A default-constructed value reproduces the
-// behaviour before 10-05 bit for bit: x^(-1/2) at param.degree and param.tolerance, no check. The
-// OneFlavourRationalParams fields mdtolerance, BoundsCheckFreq and BoundsCheckTol stay unread
-// (every caller passes legacy values there); these replace them. Also used by
-// OneFlavourSchurCloverRationalActionEven.h. The driver tests the macro, so it still builds
-// against the Grid-TXQCD fork copies of these headers, which lack it.
+// Separate force (MD) approximation and run-time bounds check. A default-constructed value gives
+// the behaviour without them: x^(-1/2) at param.degree and param.tolerance, no check. The
+// OneFlavourRationalParams fields mdtolerance, BoundsCheckFreq and BoundsCheckTol are not read;
+// these replace them. Also used by OneFlavourSchurCloverRationalActionEven.h. A caller can test
+// the macro to build against versions of this header without the extras.
 #define HASEN_STRANGE_RATIONAL_EXTRAS 1
 struct OneFlavourSchurRationalExtras {
   int   md_degree = 0;              // degree of the force approximation x^(-1/2); <= 0: param.degree
@@ -33,7 +31,7 @@ struct OneFlavourSchurRationalExtras {
   bool  bounds_check_abort = false; // false: WARNING line and continue; true: abort
 };
 
-// Run-time spectral bounds check, modelled on stock Grid's HighBoundCheck and
+// Run-time spectral bounds check, modelled on Grid's HighBoundCheck and
 // InverseSqrtBoundsCheck / InversePowerBoundsCheck (Grid/qcd/action/pseudofermion/Bounds.h, called
 // from OneFlavourEvenOddRational.h S()), but reporting instead of asserting. On the probe X (the
 // refresh's Gaussian noise eta, so no random number is drawn and the chain is unchanged), with
@@ -45,10 +43,10 @@ struct OneFlavourSchurRationalExtras {
 // Each approximation is good to its Remez error delta (relative, AlgRemez::generateApprox) on
 // [lo, hi] only: there |1 - x r(x)^p| <= p delta, so in range err_action <= 4 delta_action and
 // err_md <= 2 delta_md plus the solver floor, while an eigenvalue of Q below lo or above hi lifts
-// them far above it (stock's threshold is tolerance*100). PASS = lambda_max < hi,
+// them far above it (Bounds.h's threshold is tolerance*100). PASS = lambda_max < hi,
 // err_action < lim_action = tol + 4 delta_action and err_md < lim_md = tol + 2 delta_md (so a
-// deliberately low RAT_DEGREE_MD, e.g. 12 with delta 1.4e-6 on [1e-4, 100], does not fire on its
-// own error). One parseable "[StrangeBoundsCheck]" line per check; on FAIL a WARNING line, then
+// deliberately low md_degree does not fire on its own Remez error). One parseable
+// "[StrangeBoundsCheck]" line per check; on FAIL a WARNING line, then
 // GRID_ASSERT if abort is set.
 template <class Field>
 bool OneFlavourSchurRationalBoundsCheck(LinearOperatorBase<Field> &Q, const Field &eta,
@@ -110,7 +108,7 @@ bool OneFlavourSchurRationalBoundsCheck(LinearOperatorBase<Field> &Q, const Fiel
               << " on [" << param.lo << ", " << param.hi << "] does not cover the spectrum of"
               << " Q = Mpc^dag Mpc (lambda_max >= hi, or |1 - Q r(Q)^p| >= lim: an eigenvalue below"
               << " lo or above hi). S, heatbath and force are wrong on those modes and the force is"
-              << " not -dS/dU there (L191). Lower RAT_LO / raise RAT_HI." << std::endl;
+              << " not -dS/dU there. Lower RAT_LO / raise RAT_HI." << std::endl;
     if (x.bounds_check_abort) {
       std::cout << GridLogMessage << "[StrangeBoundsCheck] RAT_BOUNDS_CHECK_ABORT=1: aborting."
                 << std::endl;

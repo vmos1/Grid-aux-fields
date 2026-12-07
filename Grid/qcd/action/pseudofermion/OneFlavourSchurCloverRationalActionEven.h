@@ -1,19 +1,17 @@
 #pragma once
 // EVEN-parity variant of OneFlavourSchurCloverRationalAction.
 //
-// NOT the identical action on its own (corrected 2026-10-02): det(M_pc_oo) = det M / det M_ee
+// NOT the identical action on its own: det(M_pc_oo) = det M / det M_ee
 // and det(M_pc_ee) = det M / det M_oo, and with a clover term det M_ee != det M_oo. Sampling
 // PhiEven ~ exp[-φ† (M_pc_ee†M_pc_ee)^(-1/2) φ] instead of PhiOdd therefore requires the
 // partner log-det monomial on the OTHER block: -ln|det M_oo| (QCDLogDetCompactCloverEOAction
-// with parity Odd), not the even block it was paired with from 2026-06-24 to 2026-10-02
-// (that sampled |det M| det M_ee / det M_oo; grid_qcd docs
-// 2026_10_02_strange_logdet_parity_mismatch.md, L189). The driver pairs the two automatically.
+// with parity Odd). Paired with the even block instead, the product samples
+// |det M| det M_ee / det M_oo, a different theory. The caller must pair the two.
 //
 // Reason for an even-parity variant: QUDA's `computeCloverForceQuda`
 // hardcodes EVEN_EVEN_ASYMMETRIC matpc and expects the X_k solutions on
-// the EVEN sublattice — see lib/interface_quda.cpp:4488 in agrebe's
-// QUDA-5.  Using the even convention end-to-end is the cleanest path to
-// plug QUDA's force routine in.
+// the EVEN sublattice. Using the even convention end-to-end lets that
+// force routine be used.
 //
 // The action otherwise mirrors OneFlavourSchurCloverRationalAction line
 // for line, with PhiOdd→PhiEven, pickCheckerboard(Odd→Even), and the
@@ -22,11 +20,11 @@
 // already parity-agnostic in SchurDifferentiableOperator).
 
 #include <Grid/qcd/action/fermion/WilsonCloverFermion.h>
-// A3: every ImportGauge into FermOp goes through the exact-skip guard (HASEN_GRID_IMPORT_SKIP=1,
-// default off = plain ImportGauge). The strange operator is also imported by the MP deriv and by
-// the strange log-det action, all guarded, so the guard sees ALL imports into it (hazard 1).
+// Every ImportGauge into FermOp goes through the exact-skip guard (HASEN_GRID_IMPORT_SKIP=1,
+// default off = plain ImportGauge). The guard must see every import into an operator (hazard 1
+// in import_guard.h), so the other actions that import the same operator must be guarded too.
 #include <Grid/qcd/action/pseudofermion/hasen/import_guard.h>
-// OneFlavourSchurRationalExtras and the bounds check (separate force degree/tolerance, L191).
+// OneFlavourSchurRationalExtras and the bounds check (separate force degree/tolerance).
 #include <Grid/qcd/action/pseudofermion/OneFlavourSchurCloverRationalAction.h>
 
 NAMESPACE_BEGIN(Grid);

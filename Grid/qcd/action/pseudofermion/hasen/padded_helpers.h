@@ -1,5 +1,5 @@
 #pragma once
-// padded_helpers.h  (force work outside the solves, __docs/2026_12_03_force_work_plan.md)
+// padded_helpers.h
 //
 // Small pieces shared by padded_stout.h (smearing + pullback, HASEN_GRID_PADDED_SMEAR) and
 // fast_import.h (field strength and doubled links of the gauge import, HASEN_GRID_FS_STENCIL,
@@ -8,9 +8,8 @@
 //
 //   HasenPeekLorentz / HasenPokeLorentz: PeekIndex<LorentzIndex> / PokeIndex<LorentzIndex>
 //     (Lattice_peekpoke.h) as coalesced kernels. Grid's versions run one GPU thread per SIMD
-//     site that copies the whole vector object (accelerator_for with nsimd 1), 1.5 ms per peek
-//     at 48^3 on 16 GPUs (~230 GB/s, Nsight 12-03); these give each thread its lane, as
-//     Grid's expression templates do. Pure copies: bit-identical.
+//     site that copies the whole vector object (accelerator_for with nsimd 1); these give each
+//     thread its lane, as Grid's expression templates do. Pure copies: bit-identical.
 //   HasenOpaque: an optimisation barrier on every real word of a tensor, the device-side
 //     stand-in for "the chain wrote this to a field and read it back" (clover_cmunu.h's
 //     Opaque, generalised to iScalar/iVector/iMatrix nests and to fp32). With it a fused
@@ -19,7 +18,7 @@
 //     former kernel boundary. A no-op on the host compile pass.
 //   HasenPaddedStencil: a depth-1 PaddedCell plus a GeneralLocalStencil for a list of shifts on
 //     the padded grid, made once per (grid, shift list) and never freed (exit order: a
-//     PaddedCell must not outlive its grid and the HMC driver calls Grid_finalize before its
+//     PaddedCell must not outlive its grid, and a caller may call Grid_finalize before its
 //     locals die; clover_cmunu.h does the same). The kernels run on the padded grid and their
 //     results are cut back with PaddedCell::Extract, upstream's pattern (WilsonLoops.h
 //     StaplePaddedAll, HISQSmearing.h).

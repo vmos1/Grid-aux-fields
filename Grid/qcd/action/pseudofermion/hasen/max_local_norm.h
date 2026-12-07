@@ -1,23 +1,20 @@
 #pragma once
-// max_local_norm.h  (force work outside the solves, target 3: the force-max logging;
-// __docs/2026_12_03_force_work_plan.md)
+// max_local_norm.h
 //
 // HasenMaxLocalNorm2(arg) is maxLocalNorm2(arg) (upstream Grid/lattice/Lattice_reduction.h),
 // the global maximum over sites of the site norm2, which the integrator's force logging
 // (Integrator.h update_P / update_P_batched, "Force max" / "Fdt max") calls several times on
-// every force call. Kept beside the upstream function rather than inside it: another branch
-// changes Lattice_reduction.h's reduction buffers.
+// every force call.
 //
-// HASEN_GRID_DEVICE_MAXNORM (read once, default_on_switch.h; DEFAULT ON since 2026-12-03:
+// HASEN_GRID_DEVICE_MAXNORM (read once, default_on_switch.h; default on:
 // unset, empty or 1 = this path; 0 = the upstream maxLocalNorm2, untouched; any other value
 // exits with an error): the same per-site norms (localNorm2, unchanged), then the
 // maximum on the device: one kernel takes the maximum over the SIMD lanes of each outer site,
-// 8 bytes per outer site go to the host (1.3 MB for a GaugeField at 48^3 on 16 GPUs, instead
-// of the 10.6 MB norm field), the host takes the maximum of those, and GlobalMax as before.
-// The upstream path copies the whole norm field to the host and walks every site with
-// LocalIndexToLocalCoor + peekLocalSite (~2.4 s of the 240 s Nsight window, ~15-20 s per
-// trajectory). A maximum of the same doubles: bit-identical whenever the norms are finite (a
-// NaN norm is handled as upstream on the first site only; elsewhere the two may differ).
+// 8 bytes per outer site go to the host instead of the whole norm field, the host takes the
+// maximum of those, and GlobalMax as before. The upstream path copies the whole norm field to
+// the host and walks every site with LocalIndexToLocalCoor + peekLocalSite. A maximum of the
+// same doubles: bit-identical whenever the norms are finite (a NaN norm is handled as
+// upstream on the first site only; elsewhere the two may differ).
 #include <Grid/GridCore.h>
 #include <Grid/qcd/action/pseudofermion/hasen/default_on_switch.h>
 #include <cstdlib>
@@ -31,7 +28,7 @@ inline bool DeviceMaxNormEnabled()
   return on;
 }
 
-// The device-side maximum, unconditionally (test_cmunu_stencil.cc compares it with upstream's).
+// The device-side maximum, unconditionally (so a test can compare it with maxLocalNorm2).
 template <class vobj>
 inline RealD HasenMaxLocalNorm2Device(const Lattice<vobj> &arg)
 {

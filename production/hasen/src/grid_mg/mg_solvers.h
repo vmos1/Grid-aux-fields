@@ -1,4 +1,4 @@
-// mg_solvers.h  (pure-Grid HMC: the multigrid pieces upstream Grid does not provide)
+// mg_solvers.h  (the multigrid pieces upstream Grid does not provide)
 //
 // What the multigrid (grid_mg_hierarchy.h + mg_upstream_hierarchy.h) takes from here:
 //   OpCounts, CountingLinearOperator  operator-application tallies, wrapped around the fine and
@@ -12,15 +12,8 @@
 //                                      PrecGeneralisedConjugateResidualNonHermitian without four
 //                                      algebraic no-ops (D1, D2, D4, D5 below), same iterates.
 //
-// COPIED from grid-lqcd-workflow/6_benchmarks/grid_quda_wilson_clover/src/probe_mg_solvers.h at
-// workflow commit 9c6e99683d34 (src/grid_mg/PROVENANCE.md), ProbeMG namespace kept. Since branch
-// mg-cleanup (2026-12-03) only the parts above remain: the deprecated-class multigrid that used
-// the rest (fused block projection, coarse-operator applies on Grid's deprecated
-// GeneralCoarsenedMatrix, Chebyshev generator, power method, apply checks) was removed; the
-// whole file is at the fork's tag on commit 8b076175. The parts kept are the probe's code apart
-// from create_subspace_gcr's two edits marked "M2 ADAPTATION" and FlexibleGCR's diagnostic stage
-// timers, dropped (they never ran in the HMC). Line-number references (":149", ...) are to Grid's
-// PrecGeneralisedConjugateResidualNonHermitian.h and Aggregates.h at the copy.
+// Line-number references (":149", ...) are to Grid's PrecGeneralisedConjugateResidualNonHermitian.h
+// and Aggregates.h at the version this code was written against.
 //
 // ---- FlexibleGCR: what is removed relative to Grid's PGCR, and why each is an ALGEBRAIC
 // IDENTITY rather than a tuning change ----
@@ -35,8 +28,8 @@
 //             recurrence residual it already holds. Kept available behind `verify_residual`.
 //
 //   D4  :129-139  r, z, tmp, ttmp, Az plus q(mmax) and p(mmax) are constructed on entry and
-//             destroyed on exit of EVERY call (`tmp` and `ttmp` are never used). Destruction
-//             costs ~0.3 ms per field independent of size. Also: Lattice(GridBase*) is not
+//             destroyed on exit of EVERY call (`tmp` and `ttmp` are never used), an allocation
+//             and a free per field per call. Also: Lattice(GridBase*) is not
 //             explicit (Lattice_base.h:264), so `std::vector<Field> q(mmax,grid)` selects the
 //             (count,value) overload and DEEP-COPIES mmax times. The persistent unique_ptr
 //             workspace below avoids both.
@@ -327,41 +320,37 @@ public:
 };
 
 // ---------------------------------------------------------------------------
-// Null-space generation with a configurable tolerance (Stage 2)
+// Null-space generation with a configurable tolerance
 // ---------------------------------------------------------------------------
 //
 // Grid's Aggregation::CreateSubspaceGCR (Aggregates.h:128-176) hardcodes its solve at
 //
 //     PrecGeneralisedConjugateResidualNonHermitian GCR(0.001, 30, DiracOp, trivial, 10, 10)
 //
-// with three rounds of inverse iteration per basis vector. QUDA's setup_tol is 5e-6
-// (quda_grid_bridge.h:479) -- 200x sharper. Grid also runs 4 smoother steps to QUDA's
-// nu_post=8 and a coarse tolerance of 0.2 to QUDA's 0.1, so Grid is configured to a WEAKER
-// preconditioner at every level. That is where the 11-vs-6 outer-iteration gap comes from,
-// and it is also why "Grid's MG setup is 2.5x faster than QUDA's" is not the win the results
-// doc records it as -- it is doing less work.
+// with three rounds of inverse iteration per basis vector. A loose setup tolerance gives a
+// cheaper setup but a weaker preconditioner (more outer iterations per solve).
 //
-// This reproduces Grid's procedure with the tolerance and round count exposed, so the
-// iteration gap can be attacked directly. Defaults reproduce Grid exactly.
+// This reproduces Grid's procedure with the tolerance and round count exposed. Defaults
+// reproduce Grid exactly.
 //
 // ⚠️ Grid's version applies the operator twice per basis vector purely to PRINT
 // <n|Op|n> and <f|Op|f> diagnostics -- 2*nbasis extra fine applications in setup. Those are
 // skipped when `quiet`, which is why fast-mode setup is faster for a reason that has nothing
 // to do with null-space quality; do not read that as a preconditioner change.
 //
-// Workstream B (plan v2 §6): `relax` selects Grid's OWN alternative branch, Aggregates.h:160-166
+// `relax` selects Grid's OWN alternative branch, Aggregates.h:160-166
 // (the `#else` of the `#if 1`): the noise is the INITIAL GUESS and the right-hand side is ZERO,
 // so the GCR relaxes A x = 0 from the noise, damping the high modes it can resolve and leaving
-// the near-null ones. That is exactly QUDA's QUDA_NULL_VECTOR_SETUP (multigrid.cpp:1391-1392,
-// CG on M†M rather than GCR on M). ⚠️ FlexibleGCR's zero_guess shortcut is WRONG here (the guess
+// the near-null ones (QUDA's null-vector setup does the same with CG on M†M rather than GCR on
+// M). ⚠️ FlexibleGCR's zero_guess shortcut is WRONG here (the guess
 // is not zero), so the relax path always uses the stock PGCR, whose D1 residual computation is
 // then the necessary one. Typically one round.
 //
-// Task 1 of the 09-28 handoff (§3): `from_subspace` starts each vector from what is already in
-// Agg.subspace[b] (normalised) instead of fresh Gaussian noise, so a Chebyshev pre-filter can
-// hand GCR a start that is already rich in the low modes (method `cheb_gcr` in the probe).
+// `from_subspace` starts each vector from what is already in
+// Agg.subspace[b] (normalised) instead of fresh Gaussian noise, so a caller's pre-filter (e.g. a
+// Chebyshev filter) can hand GCR a start that is already rich in the low modes.
 // Grid's own two-stage generator (Aggregates.h:447, CreateSubspaceChebyshevNew) chains two
-// Chebyshev filters of order 600 and 2500 instead; at C3 that is ~25x the filter cost of ours.
+// Chebyshev filters of order 600 and 2500 instead.
 template <class Aggregates>
 void create_subspace_gcr(GridParallelRNG &RNG,
                          LinearOperatorBase<typename Aggregates::FineField> &DiracOp,
@@ -378,8 +367,8 @@ void create_subspace_gcr(GridParallelRNG &RNG,
   FlexibleGCR<FineField> gcr_fast(tol, maxiter, DiracOp, simple_fine, mmax, nstep);
   gcr_fast.zero_guess = true; // `guess` is zeroed before every solve below
   gcr_fast.verify_residual = false;
-  // M2 ADAPTATION (2 of 2): per-step log of the null-vector GCR. Default 1 = the probe's
-  // behaviour; the HMC hierarchy passes 0 so a rebuild does not print ~3000 step lines.
+  // Per-step log of the null-vector GCR. Default 1 prints every step; the HMC hierarchy passes 0
+  // so a rebuild does not print thousands of step lines.
   gcr_fast.verbose = gcr_verbose;
   LinearFunction<FineField> &GCR =
       (use_fast_gcr && !relax) ? static_cast<LinearFunction<FineField> &>(gcr_fast)
@@ -389,12 +378,12 @@ void create_subspace_gcr(GridParallelRNG &RNG,
   FineField src(FineGrid);
   FineField guess(FineGrid);
   FineField Mn(FineGrid);
-  // M2 ADAPTATION (1 of 2): honour the Aggregation's checkerboard. A red-black field is
-  // constructed Even (Lattice_base.h), so on an Odd aggregation the probe's code drew Even
-  // noise (GridParallelRNG::fill picks the field's own checkerboard) and, the Schur operators
-  // being parity-agnostic, generated null vectors of the EVEN Schur complement. For an Even
-  // aggregation, and for a full (non-checkerboarded) grid, this assigns the default 0 and
-  // changes nothing, so every configuration the probe measured is unaffected.
+  // Honour the Aggregation's checkerboard. A red-black field is constructed Even
+  // (Lattice_base.h), so on an Odd aggregation the noise would otherwise be Even
+  // (GridParallelRNG::fill picks the field's own checkerboard) and, the Schur operators
+  // being parity-agnostic, the null vectors would be those of the EVEN Schur complement. For an
+  // Even aggregation, and for a full (non-checkerboarded) grid, this assigns the default 0 and
+  // changes nothing.
   noise.Checkerboard() = Agg.Checkerboard();
   src.Checkerboard() = Agg.Checkerboard();
   guess.Checkerboard() = Agg.Checkerboard();

@@ -2,38 +2,34 @@
 // Log-determinant action for the even-site diagonal block in the
 // EO-preconditioned Wilson-Clover operator -- COMPACT-CLOVER variant.
 //
-// This is a faithful copy of QCDLogDetCloverEOAction specialised for
-// CompactWilsonCloverFermion.  The compact operator stores the clover term in a
-// lean "diagonal + triangle" layout instead of the ~6 full-volume CloverField
-// members of the non-compact operator, so it does NOT expose CloverTermEven /
-// CloverTermInvEven.  The only difference here is that the full even-parity
-// clover block (and its inverse) is reconstructed ON DEMAND into a transient
-// scratch CloverField via CompactWilsonCloverHelpers::ConvertLayout, and that
-// scratch is handed to the identical, already-tested logdet / Cmunu math.
+// For CompactWilsonCloverFermion.  The compact operator stores the clover term
+// in a lean "diagonal + triangle" layout instead of the ~6 full-volume
+// CloverField members of the non-compact operator, so it does NOT expose
+// CloverTermEven / CloverTermInvEven.  The full even-parity clover block (and
+// its inverse) is therefore reconstructed ON DEMAND into a transient scratch
+// CloverField via CompactWilsonCloverHelpers::ConvertLayout, and the log-det
+// and Cmunu force are computed from that scratch.
 //
-// The scratch lives only for the duration of S() / deriv() (each runs ~twice
-// per trajectory), so steady-state memory stays lean -- the whole point of the
-// compact port.  See hasenbusch_tests_perlmutter.md and
-// wclover_eo_compact_a_vs_b_comparison.md for context.
+// The scratch lives only for the duration of S() / deriv(), so the operator's
+// steady-state memory stays that of the compact layout.
 //
 // det(M) = det(Mee) * det(Mpc)
 // For Nf=2: S_logdet = -ln det(Mee†Mee) = -2 Σ_{x∈even} ln|det(Mee(x))|
 //
 // Parity (constructor argument, default Even = the behaviour above, byte-identical): the block
 // whose log-det this monomial carries must be the one the partner pseudofermion's Schur complement
-// divides out.  Odd-checkerboard pseudofermion (Grid's SchurDiagMooee on Odd, the MP strange):
+// divides out.  Odd-checkerboard pseudofermion (Grid's SchurDiagMooee on Odd):
 // det S_oo = det M / det Mee -> Even.  Even-checkerboard pseudofermion (Schur on Even,
 // OneFlavourSchurCloverRationalActionEven): det S_ee = det M / det Moo -> Odd.  With clover,
 // det Mee != det Moo (site-local blocks (4+m) + csw/2 σF on different sites), so the pairing is
 // physics, not convention.  Odd: S() and both deriv paths run the same code on the odd block
 // (DiagonalOdd/TriangleOdd, DiagonalInvOdd/TriangleInvOdd); Lambda lives on odd sites, Even = 0.
-// Exactness check (src/logdet_parity/test_logdet_parity.cc): S_odd(U) == S_even(U shifted by
-// one site in x), and likewise the force, to roundoff.
+// Check: S_odd(U) == S_even(U shifted by one site in x), and likewise the force, to roundoff.
 
 #include <Grid/qcd/action/fermion/CompactWilsonCloverFermion.h>
 #include <Grid/algorithms/blas/BatchedBlas.h>
 #include <Grid/qcd/action/pseudofermion/hasen/import_guard.h>
-#include <Grid/qcd/action/pseudofermion/hasen/clover_cmunu.h>  // item D: staple cache + CloverSetCheckerboard (default off)
+#include <Grid/qcd/action/pseudofermion/hasen/clover_cmunu.h>  // staple cache + CloverSetCheckerboard (default off)
 #ifdef GRID_CUDA
 #include <cublas_v2.h>
 #endif
@@ -73,7 +69,7 @@ public:
     }
   }
 
-  // Even keeps the historical name (log lines unchanged); Odd says which block it carries.
+  // Even keeps the name without suffix; Odd says which block it carries.
   std::string action_name() override {
     return Parity == Odd ? "QCDLogDetCompactCloverEOAction_Moo" : "QCDLogDetCompactCloverEOAction";
   }
@@ -92,10 +88,10 @@ public:
   // Reconstruct the full even-parity clover block Mee from the compact
   // Diagonal/Triangle storage into a transient scratch CloverField on the
   // RB (even) grid.  ConvertLayout sets the scratch checkerboard to match.
-  // Parity == Odd: the odd block Moo instead (same RB grid object, checkerboard Odd); the names
-  // and every caller are kept from the even-only version so the diff stays local.  The callers'
-  // scratch is constructed on the default (Even) checkerboard and ConvertLayout's conformable()
-  // checks it against the source's, so the Odd branches set it first.
+  // Parity == Odd: the odd block Moo instead (same RB grid object, checkerboard Odd); the
+  // function and variable names still say Even.  The callers' scratch is constructed on the
+  // default (Even) checkerboard and ConvertLayout's conformable() checks it against the
+  // source's, so the Odd branches set it first.
   void ReconstructEven(CloverField &out) {
     if (Parity == Odd) {
       out.Checkerboard() = Odd;
@@ -121,7 +117,7 @@ public:
   // GPU log|det| using cuBLAS getrfBatched: after LU factorisation, the
   // diagonal of U gives log|det| as Σ log|U_kk|.  Same machine-precision
   // result as Eigen.determinant() but avoids the per-site CPU dispatch.
-  // Even-parity only (matches CPU path which uses the reconstructed Mee).
+  // Acts on the block passed in (Mee, or Moo with Parity == Odd), as the CPU path.
 #if defined(GRID_CUDA)
   RealD compute_logdet_gpu(CloverField &CT) {
     constexpr int N  = Ns * Impl::Dimension;     // 12 for Wilson SU(3)
@@ -219,15 +215,15 @@ public:
   RealD S(const GaugeField &U) override {
     GuardedImportGauge(FermOp, U);
 
-    // Reconstruct the full even-parity clover block on demand from the compact
-    // Diagonal/Triangle storage.  Transient: lives only for this call.
+    // Reconstruct the full clover block (Mee, or Moo with Parity == Odd) on demand
+    // from the compact Diagonal/Triangle storage.  Transient: lives only for this call.
     CloverField CTe(FermOp.DiagonalEven.Grid());
     ReconstructEven(CTe);
 
 #if defined(GRID_CUDA)
     static int use_gpu = []() {
       const char *e = std::getenv("WCF_LOGDET_GPU");
-      if (!e || !*e) return 1;  // default ON, bit-exact 2026-05-26
+      if (!e || !*e) return 1;  // default ON
       return std::atoi(e);
     }();
     if (use_gpu) {
@@ -272,7 +268,7 @@ public:
   void deriv(const GaugeField &U, GaugeField &dSdU) override {
     static int use_gpu = []() {
       const char *e = std::getenv("WCF_LOGDET_DERIV_GPU");
-      if (!e || !*e) return 1;  // default ON, exact zero diff vs CPU 2026-05-26
+      if (!e || !*e) return 1;  // default ON, same result as deriv_cpu
       return std::atoi(e);
     }();
     if (use_gpu) { deriv_gpu(U, dSdU); return; }
@@ -287,11 +283,12 @@ public:
 
     GridBase *fgrid = FermOp.GaugeGrid();
 
-    // Reconstruct Mee^{-1} on even sites from compact storage (transient).
+    // Reconstruct Mee^{-1} on even sites (Moo^{-1} on odd sites with Parity == Odd)
+    // from compact storage (transient).
     CloverField CTInvEven(FermOp.DiagonalInvEven.Grid());
     ReconstructInvEven(CTInvEven);
 
-    // Mee^{-1} on even sites, zero on odd — acts as the "propagator" Lambda.
+    // The block inverse on its sites, zero on the others — acts as the "propagator" Lambda.
     auto t_cb0 = usecond();
     CloverField Lambda(fgrid);
     Lambda = Zero();
@@ -306,6 +303,9 @@ public:
 
     // Sigma loop: same structure as WilsonCloverFermion::MDeriv.
     // Uses 12-element sigma array (including MinusSigma for nu<mu pairs).
+    // Unlike MDeriv's (nu == 4 || mu == 4), the temporal test here (mu or nu == 3)
+    // gives csw_t on the XT, YT, ZT planes, as in the clover term; the two forces
+    // differ when csw_r != csw_t.
     Gamma::Algebra sigma[] = {
         Gamma::Algebra::SigmaXY,
         Gamma::Algebra::SigmaXZ,
@@ -420,8 +420,8 @@ public:
       lambda_e[k].Checkerboard() = CTInvEven.Checkerboard();
     }
 
-    // Push to full-grid Lattice<ColourMatrix> (only Even populated, Odd = 0)
-    // for Cmunu input.  Mirrors CPU path's implicit zero-on-odd.
+    // Push to full-grid Lattice<ColourMatrix> (only the block's parity populated,
+    // the other = 0) for Cmunu input, as the CPU path.
     std::array<GaugeLinkField, 6> lambda_full{
         GaugeLinkField(fgrid), GaugeLinkField(fgrid), GaugeLinkField(fgrid),
         GaugeLinkField(fgrid), GaugeLinkField(fgrid), GaugeLinkField(fgrid)};

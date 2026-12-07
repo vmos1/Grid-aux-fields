@@ -1,5 +1,5 @@
 #pragma once
-// C1: exact-skip guard for FermOp.ImportGauge(U).
+// Exact-skip guard for FermOp.ImportGauge(U).
 //
 // GuardedImportGauge(op, U): when HASEN_GRID_IMPORT_SKIP=1 (read once, default OFF), skip
 // op.ImportGauge(U) iff norm2(U - Ulast[op]) == 0.0 exactly, where Ulast[op] is a shadow copy
@@ -8,12 +8,12 @@
 // Switch OFF: plain op.ImportGauge(U), no shadow, no counters.
 //
 // Why a shadow copy: WilsonFermion::Umu (public) is the DOUBLED -0.5*U store with boundary
-// phases, not comparable to U without redoing the doubling (which is the cost we avoid).
+// phases, not comparable to U without redoing the doubling (the cost the skip avoids).
 //
-// Hazards (documented, by design): (1) an ImportGauge into the same operator object that does
-// NOT go through this guard leaves the shadow stale; (2) an operator destroyed and a new one
-// allocated at the same address inherits the old shadow. Both are absent in the production
-// driver as audited (operators live for the whole run; see report).
+// Hazards (by design): (1) an ImportGauge into the same operator object that does NOT go
+// through this guard leaves the shadow stale; (2) an operator destroyed and a new one allocated
+// at the same address inherits the old shadow. A caller avoids both by routing every import
+// into an operator through this guard and keeping its operators alive for the whole run.
 //
 // Shared operator fields (HASEN_GRID_SHARE_OP_FIELDS=1, Grid/qcd/action/fermion/
 // SharedOperatorFields.h): an operator whose shared links or clover off-diagonal another operator
@@ -23,9 +23,9 @@
 // HASEN_GRID_IMPORT_SKIP_VERBOSE=1: one line per guarded call on the boss rank with cumulative
 // skipped/performed counts for that operator.
 //
-// C2: every PERFORMED import (skip on or off) goes through ImportGaugeDispatch (fast_import.h):
+// Every PERFORMED import (skip on or off) goes through ImportGaugeDispatch (fast_import.h):
 // with HASEN_GRID_SHARE_FIELDSTRENGTH=1 and/or HASEN_GRID_GPU_CLOVER_INV=1 it runs
-// FastImportGauge(op, U), otherwise the stock op.ImportGauge(U), untouched.
+// FastImportGauge(op, U), otherwise the operator's own op.ImportGauge(U), untouched.
 #include <Grid/Grid.h>
 #include <cstdlib>
 #include <map>

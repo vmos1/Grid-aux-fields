@@ -4,20 +4,18 @@
 // det(NumOp)^2 / det(DenOp)^2, restricted to the odd-parity Schur complement
 // ONLY -- no even-even (clover diagonal) term, no ConstEE assumption.
 //
-// Additive class: does NOT touch TwoFlavourEvenOddRatio.h (Wilson-only ratio,
-// which assumes ConstEE==1 and therefore cannot be used with a clover operator
-// -- that assumption is false for clover, where M_ee depends on U).  Instead
-// this mirrors TwoFlavourSchurCloverAction.h (which already handles clover
-// correctly by leaving M_ee to a SEPARATE deterministic log-det monomial,
-// QCDLogDetCloverEOAction / QCDLogDetCompactCloverEOAction) and extends it to
-// a NumOp/DenOp ratio the same way TwoFlavourRatio.h extends TwoFlavour.h.
+// TwoFlavourEvenOddRatio.h assumes ConstEE==1 and therefore cannot be used
+// with a clover operator, where M_ee depends on U.  This class mirrors
+// TwoFlavourSchurCloverAction.h (which leaves M_ee to a separate exact,
+// non-stochastic log-det monomial, QCDLogDetCompactCloverEOAction) and extends
+// it to a NumOp/DenOp ratio the same way TwoFlavourRatio.h extends TwoFlavour.h.
 //
-// Physics: in a Hasenbusch chain built from N ladder masses m_0 < m_1 < ... <
+// Physics: in a Hasenbusch chain built from N masses m_0 < m_1 < ... <
 // m_{N-1}, det(M(m_0))^2 telescopes as
 //   det(M(m_0))^2 = det(M_ee(m_0))^2 * [ Prod_k det(Schur(m_k))^2/det(Schur(m_{k+1}))^2 ]
 //                    * det(Schur(m_{N-1}))^2
-// The M_ee(m_0) factor is supplied ONCE, deterministically, by
-// QCDLogDetCloverEOAction at the lightest mass -- it is exact algebra, not a
+// The M_ee(m_0) factor is supplied ONCE, exactly, by the log-det monomial
+// (QCDLogDetCompactCloverEOAction) at the lightest mass -- it is exact algebra, not a
 // new approximation, so no EE term or force is needed here.  Each ratio rung
 // in the product above is one instance of this class (NumOp = heavier mass,
 // DenOp = lighter mass).
@@ -30,8 +28,7 @@
 // left to guard).
 
 #include <Grid/qcd/action/fermion/WilsonCloverFermion.h>
-// M5 fused clover force (opt-in, HASEN_GRID_FUSED_CLOVER_FORCE=1): resolved through -I$HB/src
-// (build_driver_stock.sh, build_test_*.sh). Local edit, not in the Grid-TXQCD fork copy.
+// Fused clover force (opt-in, HASEN_GRID_FUSED_CLOVER_FORCE=1).
 #include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
 #include <Grid/qcd/action/pseudofermion/hasen/import_guard.h>
 
@@ -183,8 +180,8 @@ public:
     GaugeField tmp(dSdU.Grid());
 
     if (FusedCloverForceEnabled()) {
-      // M5 fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE=1, src/clover_force/
-      // fused_clover_force.h): the eight MooDeriv/MeeDeriv calls of the else branch become
+      // Fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE=1, hasen/fused_clover_force.h):
+      // the eight MooDeriv/MeeDeriv calls of the else branch become
       // eight outer products, each with the sign its call's result is added with below
       // (-1 DenOp, +1 NumOp), and ONE clover pass. Same spinors, same pairings, same
       // Meooe/MooeeInv chains. Exact by linearity because NumOp and DenOp share the links
@@ -237,8 +234,8 @@ public:
     // No separate EvenEven stochastic term: this class only ever represents
     // the odd-parity Schur complement.  The clover M_ee DETERMINANT (as
     // opposed to the M_ee dependence of Mpc/Vpc handled above) is supplied
-    // separately and exactly by QCDLogDetCloverEOAction /
-    // QCDLogDetCompactCloverEOAction at the lightest ladder mass -- see the
+    // separately and exactly by QCDLogDetCompactCloverEOAction at the
+    // lightest mass of the chain -- see the
     // telescoping argument in the file header comment.
     dSdU = -dSdU;
   }

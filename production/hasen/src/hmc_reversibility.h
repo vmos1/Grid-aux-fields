@@ -1,4 +1,4 @@
-// hmc_reversibility.h  (pure-Grid HMC driver: MD reversibility test, validation runs only)
+// hmc_reversibility.h  (HMC driver: MD reversibility test, validation runs only)
 //
 // HASEN_GRID_REVERSIBILITY=1 runs every trajectory as
 //
@@ -17,13 +17,13 @@
 // solver state of the backward leg behind (the multigrid generations, any rebuild it made), so
 // a run with the test is a validation run, not a production run.
 //
-// The backward leg as a new trajectory (branch hmc-reversibility-v2): the multigrid setup's
+// The backward leg as a new trajectory: the multigrid setup's
 // history is what the test measures, so at the turning point the driver's hook does to the
 // hierarchy what the end of a trajectory does in a chain, GridMGHierarchy::NoteTrajectoryEnd
-// (the GridMGTrajResetObserver's call). With GRID_MG_TRAJ_RESET=1 (the default since branch
-// mg-rf-default; RF, C) the backward leg's first multigrid solve, its first force at U1,
+// (the GridMGTrajResetObserver's call). With GRID_MG_TRAJ_RESET=1 (the default)
+// the backward leg's first multigrid solve, its first force at U1,
 // therefore builds cold, as the next trajectory's first solve would at U1 in a chain; with
-// GRID_MG_TRAJ_RESET=0 (A) the setup carries over as A's does from one trajectory to the next, a
+// GRID_MG_TRAJ_RESET=0 the setup carries over as it does from one trajectory to the next, a
 // pending soft trigger included (executed at the backward leg's first gauge import, as at the
 // next trajectory's). The log shows every setup action of both legs
 // (the hierarchy's "build #", "recoarsen #", "refresh #" lines, between the [Reversibility]
@@ -46,7 +46,7 @@
 // leg's first force), so the backward leg runs on a setup made at U1 while the forward leg ran
 // on the one built at U0: a deliberately history-dependent force, to show the test sees it.
 // With GRID_MG_TRAJ_RESET=1 (the default) the turning point's cold rebuild consumes that action,
-// so the switch acts only with GRID_MG_TRAJ_RESET=0 (A: GRID_MG_SOFT_ACTION=rebuild
+// so the switch acts only with GRID_MG_TRAJ_RESET=0 (e.g. GRID_MG_SOFT_ACTION=rebuild
 // GRID_MG_TRAJ_RESET=0).
 //
 // Quantities (Chroma names, lcm_hmc.h reverseCheckMetrics and abs_hmc.h):
@@ -65,7 +65,7 @@
 //
 // Switch off (unset, empty or 0): this file is not used; the driver calls
 // HybridMonteCarlo::evolve as before. The loop below repeats HybridMonteCarlo::evolve and
-// evolve_hmc_step (Grid/qcd/hmc/HMC.h, upstream develop 3232b438) line for line, with the same
+// evolve_hmc_step (Grid/qcd/hmc/HMC.h) line for line, with the same
 // log lines, so the forward leg prints and computes exactly what a run without the test does.
 // PerformRandomShift is not repeated: the driver sets it false and HMC.h compiles it out.
 

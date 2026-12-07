@@ -1,7 +1,7 @@
-// test_fused_clover_force.cc  (pure-Grid HMC, M5 fix 2 acceptance test)
+// test_fused_clover_force.cc  (acceptance test of the fused clover force)
 //
-// Standalone check of src/clover_force/fused_clover_force.h against the patch-01 bodies it
-// replaces, before any HMC run. On the 16^3 cl3 config, stout-smeared exactly as the driver
+// Standalone check of hasen/fused_clover_force.h against the MooDeriv/MeeDeriv bodies it
+// replaces, before any HMC run. On the --cfg configuration, stout-smeared exactly as the driver
 // (and test_grid_mg_odd.cc) does, with the compact clover operator at --mass:
 //   1. FUSED CHECK: N random pairs (X_k, Y_k) on Odd with random real coefficients a_k and N on
 //      Even with b_k. Reference = sum_k a_k MooDeriv(X_k, Y_k) + sum_k b_k MeeDeriv(X'_k, Y'_k)
@@ -10,11 +10,11 @@
 //      order only). Both timings printed.
 //   2. SINGLE PAIR: one pair, coefficient 1, against one MooDeriv and one MeeDeriv call. The
 //      fused arithmetic equals the body's for one pair (header notes), so expect rel = 0.
-// PASS needs every rel <= 1e-12, |ref| > 0 and no NaN. (A third check, a plain-gauge-field
-// Finish(U, csw), was removed 2026-10-01 together with that overload: the operator stores
-// -0.5 * U, so it was 16x off, rel = 15 in runs/2026_10_1_fusedclover16; see the header.)
+// PASS needs every rel <= 1e-12, |ref| > 0 and no NaN. (Finish takes the operator, not a plain
+// gauge field: the operator stores -0.5 * U, so a force built from a plain U would be 16x off;
+// see the header.)
 //
-// Usage (inside an allocation, 4 GPUs, one rank per GPU; run_test_grid_mg.sh with BIN= works):
+// Usage (4 GPUs, one rank per GPU):
 //   test_fused_clover_force --grid 16.16.16.48 --mpi 1.1.2.2 [--cfg <lime>] [--mass -0.245]
 //                           [--csw 1.24930970916466] [--npairs 5] [--stout-rho 0.125]
 //                           [--stout-nsmear 1]

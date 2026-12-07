@@ -5,23 +5,18 @@
 // per trajectory; keeping them full-DP avoids any accept/reject bias).
 // Overrides deriv() to use ConjugateGradientMultiShiftMixedPrec for the
 // MD force evaluation — the dominant cost.
-//
-// Used by both gen_qcd_cfgs.cc (Nf=2+1 reference QCD) and gen_txqcd_cfgs.cc
-// (Nf=2 TXQCD light + Nf=1 QCD strange) to keep the strange-quark force
-// computation consistent across drivers.
 
 #include <Grid/qcd/action/pseudofermion/OneFlavourSchurCloverRationalAction.h>
 #include <Grid/qcd/action/fermion/WilsonCloverFermion.h>
 #include <Grid/qcd/action/fermion/CloverHelpers.h>
 #include <Grid/algorithms/iterative/ConjugateGradientMultiShiftMixedPrec.h>
-// M5 fused clover force (opt-in, HASEN_GRID_FUSED_CLOVER_FORCE=1): resolved through -I$HB/src
-// (build_driver_stock.sh, build_test_*.sh). Local edit, not in the Grid-TXQCD fork copy.
+// Fused clover force (opt-in, HASEN_GRID_FUSED_CLOVER_FORCE=1).
 #include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
 #include <Grid/qcd/action/pseudofermion/hasen/import_guard.h>
 
 namespace Grid {
 
-// A2 phase timers (HASEN_GRID_STRANGE_TIMERS=1, read once, default OFF): deriv() brackets each
+// Phase timers (HASEN_GRID_STRANGE_TIMERS=1, read once, default OFF): deriv() brackets each
 // phase with accelerator_barrier() + usecond() and prints one summary line per call on the
 // boss rank. Pure measurement: no field is touched, so numerics are unchanged; the barriers
 // serialise the stream, so the sum of phases is slightly above an untimed deriv.
@@ -83,7 +78,7 @@ class OneFlavourSchurCloverRationalActionMP
     GaugeField tmp(FermOp.GaugeGrid());
     GridBase *fcbgrid = FermOp.FermionRedBlackGrid();
 
-    // A2 timers (microseconds); all clock calls are no-ops with the gate off.
+    // Phase timers (microseconds); all clock calls are no-ops with the gate off.
     const bool tm = StrangeTimersEnabled();
     StrangePhaseClock clk(tm);
     double t_setup = 0, t_solve = 0, t_mpc = 0, t_mpcd = 0, t_mpcdag = 0, t_axpy = 0;
@@ -117,8 +112,8 @@ class OneFlavourSchurCloverRationalActionMP
     dSdU = Zero();
     clk.lap(t_axpy);
     if (FusedCloverForceEnabled()) {
-      // M5 fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE=1, src/clover_force/
-      // fused_clover_force.h): per pole the hopping derivatives are unchanged; the four
+      // Fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE=1, hasen/fused_clover_force.h):
+      // per pole the hopping derivatives are unchanged; the four
       // MooDeriv/MeeDeriv calls of the loop below become four outer products with the pole's
       // residue a_k (the loop adds each result as dSdU + ak * tmp), accumulated over all poles,
       // and ONE clover pass after the loop (4*Npole calls -> 1).
@@ -174,8 +169,8 @@ class OneFlavourSchurCloverRationalActionMP
   }
 
  private:
-  // A2: print one summary line (seconds, boss rank) for the call just finished, plus a probe of
-  // where one MpcDeriv spends its time. The probe re-runs the body of the stock
+  // Print one summary line (seconds, boss rank) for the call just finished, plus a probe of
+  // where one MpcDeriv spends its time. The probe re-runs the body of
   // SchurDifferentiableOperator::MpcDeriv (public pieces only) once on the last pole's Y, X, into
   // the scratch field `scr`, with a clock between its steps; it changes no result.
   void StrangeTimersReport(const GaugeField &U, int Npole, double t_setup, double t_solve,

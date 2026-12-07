@@ -185,8 +185,8 @@ private:
   // History arrays are PERSISTENT across calls (allocated once per grid,
   // re-made only if the grid or mmax changes).  The per-call form
   // std::vector<Field>(mmax,grid) built a temporary and copy-constructed it
-  // mmax times on every restart cycle -- measured ~5 ms per fine-smoother
-  // call.  Safe: every entry is written before it is read within a cycle
+  // mmax times on every restart cycle, a large cost per smoother call.
+  // Safe: every entry is written before it is read within a cycle
   // (q[kp],p[kp] assigned before the northog loop can reach them), so no
   // stale content is ever consumed.  The three scratch fields (`work`) follow
   // the same rule and are made with the history; reserve() first, so a

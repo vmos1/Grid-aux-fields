@@ -1,20 +1,20 @@
 #pragma once
-// C2: fast ImportGauge for the compact clover operator, project side (libGrid untouched).
+// Fast ImportGauge for the compact clover operator, outside libGrid.
 //
 // FastImportGauge(op, U) reproduces CompactWilsonCloverFermion<Impl, CompactCloverHelpers<Impl>>
-// ::ImportGauge (stock Grid 3d3eff86, CompactWilsonCloverFermionImplementation.h:392-470) phase by
+// ::ImportGauge (CompactWilsonCloverFermionImplementation.h) phase by
 // phase, with the stock helper calls in the stock order, and changes two phases behind runtime
 // switches (read once from the environment, on iff the value starts with '1', default OFF):
 //
-//   HASEN_GRID_SHARE_FIELDSTRENGTH=1 (C2b, exact). The six field-strength fields depend only on U
+//   HASEN_GRID_SHARE_FIELDSTRENGTH=1 (exact). The six field-strength fields depend only on U
 //     (WilsonLoops<Impl>::FieldStrength with periodic link shifts; mass, csw and the fermion
 //     boundary phases do not enter), so every operator imported at the same U can use the same
 //     six fields. One cache per Impl, i.e. per precision: the fp32 operator gets an fp32 field
 //     strength computed from its own fp32 U, exactly as stock; an fp64 field strength is never fed
-//     to an fp32 operator. Keyed like the C1 skip (import_guard.h): a shadow copy of the U the six
+//     to an fp32 operator. Keyed like the import skip (import_guard.h): a shadow copy of the U the six
 //     fields were computed from, reuse only if norm2(U_mu - shadow_mu) == 0.0 for every mu.
 //     Bitwise-equal U => bitwise-equal field strength => bit-identical import.
-//   HASEN_GRID_GPU_CLOVER_INV=1 (C2a, roundoff). The stock inversion of the clover term
+//   HASEN_GRID_GPU_CLOVER_INV=1 (roundoff). The stock inversion of the clover term
 //     (CompactWilsonCloverHelpers::Invert: a host thread_for with one Eigen 12x12 PartialPivLU
 //     inverse per site, plus the device->host->device round trip of the four compact fields that
 //     its CpuRead/CpuWrite views force) is replaced by one accelerator_for over sites that
@@ -22,21 +22,20 @@
 //     complex arithmetic (Gauss-Jordan, partial pivoting; for an fp32 operator the fp32 entries are
 //     widened to fp64 and the inverse rounded back, as Invert does) and writes the inverse's
 //     diagonal and upper triangle back. Same matrix, different algorithm and operation order than
-//     Eigen's: roundoff-level differences (src/gauge_import/test_fast_import.cc measures them).
+//     Eigen's: roundoff-level differences.
 //     The eight checkerboard picks then also run on the device (acceleratorPickCheckerboard, an
 //     exact copy) so that the import never moves the clover fields through the host.
 //
-// Force work plan 12-03 (__docs/2026_12_03_force_work_plan.md, target 2), three more switches,
-// each read once, DEFAULT ON since 2026-12-03 (default_on_switch.h: unset, empty or 1 = the fast
-// path; 0 = the original code above, upstream's calls; any other value exits with an error):
+// Three more switches, each read once, DEFAULT ON (default_on_switch.h: unset, empty or 1 = the
+// fast path; 0 = the original code above, upstream's calls; any other value exits with an error):
 //   HASEN_GRID_FS_STENCIL           the six field-strength fields through a padded stencil
-//                                   (FieldStrengthStencil below), bit-identical (16^3 gate).
+//                                   (FieldStrengthStencil below), bit-identical.
 //   HASEN_GRID_FAST_LINKS           the doubled-link store with cached lattice coordinates and
 //                                   coalesced peeks (FastWilsonImportGauge), the MP actions' fp32
 //                                   gauge copy with a persistent workspace (HasenGaugeToSingle),
 //                                   import_guard.h's skip test with coalesced peeks: exact.
 //   HASEN_GRID_FUSED_CLOVER_BUILD   the compact clover term in one kernel, no 12x12 CloverField
-//                                   (FusedCompactCloverBuild), bit-identical (16^3 gate).
+//                                   (FusedCompactCloverBuild), bit-identical.
 //
 // With HASEN_GRID_SHARE_OP_FIELDS=1 as well (Grid/qcd/action/fermion/SharedOperatorFields.h),
 // operators of one precision share the doubled links and the clover off-diagonal halves. The
@@ -53,17 +52,16 @@
 // With both gates off it times the stock call as a whole (stock prints its own phase breakdown
 // only at GridLogDebug). The barriers change timing only, never numerics.
 //
-// Supported operators: exactly the driver's two, CompactWilsonCloverFermion<WilsonImplD|WilsonImplF,
+// Supported operators: exactly two, CompactWilsonCloverFermion<WilsonImplD|WilsonImplF,
 // CompactCloverHelpers<...>>; any other type aborts with a message if a gate is on. Open
 // boundaries (fixedBoundaries, i.e. a zero time boundary phase) are asserted absent: stock would
-// call ModifyBoundaries there; the driver is antiperiodic in time.
+// call ModifyBoundaries there, which this path does not reproduce.
 //
 // Memory (per precision, only with SHARE on): shadow GaugeField + six GaugeLinkFields = ten link
-// fields, persistent; at 48^3x96 on 16 GPUs (663,552 sites per GPU) 0.96 GB fp64 and 0.48 GB fp32
-// per GPU. The GPU inversion allocates nothing.
+// fields, persistent. The GPU inversion allocates nothing.
 //
-// Hazards (as C1): a field changed in place keeps its Grid pointer, so the shadow comparison is
-// the only key; it costs four PeekIndex + subtract + norm2 per import, a few ms at 48^3.
+// Hazards (as the import skip): a field changed in place keeps its Grid pointer, so the shadow
+// comparison is the only key; it costs four PeekIndex + subtract + norm2 per import.
 #include <Grid/Grid.h>
 #include <Grid/qcd/action/pseudofermion/hasen/padded_helpers.h>
 #include <cstdlib>
@@ -104,7 +102,7 @@ inline bool SharedFieldsCurrentImpl(const Op &, long) { return true; }
 template <class Op>
 inline bool SharedFieldsCurrentFor(const Op &op) { return SharedFieldsCurrentImpl(op, 0); }
 
-// ---- the operator types the fast path supports: the driver's WCF and WCF_f ----
+// ---- the operator types the fast path supports: compact clover, fp64 and fp32 ----
 template <class Op> struct FastImportSupported : std::false_type {};
 template <>
 struct FastImportSupported<CompactWilsonCloverFermion<WilsonImplD, CompactCloverHelpers<WilsonImplD>>>
@@ -113,7 +111,7 @@ template <>
 struct FastImportSupported<CompactWilsonCloverFermion<WilsonImplF, CompactCloverHelpers<WilsonImplF>>>
     : std::true_type {};
 
-// ---- HASEN_GRID_FS_STENCIL, default on (force work plan 12-03, target 2): the six field-strength fields
+// ---- HASEN_GRID_FS_STENCIL, default on: the six field-strength fields
 // as one PaddedCell exchange of U and one site-local kernel per field, through a 27-point
 // depth-1 GeneralLocalStencil (0, +-d, +a-b for a != b, -a-b for a > b), instead of six
 // WilsonLoops::FieldStrength calls (each 9 PeekIndex, ~11 Cshifts and their MPI barriers).
@@ -124,11 +122,11 @@ struct FastImportSupported<CompactWilsonCloverFermion<WilsonImplF, CompactClover
 //   Vdn = adj(U_nu(x+mu-nu)) (adj(U_mu(x-nu)) U_nu(x-nu))    StapleLower
 //   v = Vup - Vdn;  vu = v u;  FS = u v + vu(x-mu);  FS = 0.125 (FS - adj(FS))
 // with v and vu at x-mu recomputed from the links around x-mu. Bit-identical to the chain (aim;
-// test_fast_import.cc compares the six fields with max |diff|). Also with the switch: the
+// a unit test compares the six fields with max |diff|). Also with the switch: the
 // field-strength cache's key test reads the links with the coalesced peek (exact copy).
-// Memory per call (fp64 at 48^3 on 16 GPUs): the padded GaugeField (486 MB) and one padded
-// colour matrix (121 MB) transient; persistent the stencil table (27 x 16 B per padded outer
-// site: 87 MB fp64, 43 MB fp32) and Face_exchange's static face buffers for the GaugeField type.
+// Memory per call: the padded GaugeField and one padded colour matrix transient; persistent the
+// stencil table (27 x 16 B per padded outer site) and Face_exchange's static face buffers for
+// the GaugeField type.
 inline bool FsStencilEnabled() {
   static const bool on = HasenDefaultOnSwitch("HASEN_GRID_FS_STENCIL");  // default on
   return on;
@@ -464,14 +462,13 @@ void FastImportInvertCloverDevice(const typename CompactWilsonCloverTypes<Impl>:
   });
 }
 
-// ---- HASEN_GRID_FAST_LINKS, default on (force work plan 12-03, target 2): the doubled-link store ----
+// ---- HASEN_GRID_FAST_LINKS, default on: the doubled-link store ----
 // FastWilsonImportGauge(op, U) = op.WilsonFermion<Impl>::ImportGauge(U) (libGrid,
 // WilsonFermionImplementation.h, isotropic case; with WilsonImpl::DoubleStore inlined),
 // statement by statement on the same Lattices, except that
 //   * the four LatticeCoordinate fields DoubleStore builds on EVERY import (a host thread_for
-//     that calls RankIndexToGlobalCoor -> MPI_Cart_coords per site, then a host-to-device copy;
-//     27% of the host samples of the tail force's pre-solve phase, Nsight 12-03) are made once
-//     per grid and kept (4 integer fields per grid, persistent);
+//     that calls RankIndexToGlobalCoor -> MPI_Cart_coords per site, then a host-to-device copy)
+//     are made once per grid and kept (4 integer fields per grid, persistent);
 //   * PeekIndex / PokeIndex are the coalesced copies (padded_helpers.h).
 // Every value written is the stock value: bit-identical. Also under the switch:
 // HasenGaugeToSingle, the fp32 copy of the gauge field that the MP actions make before their
@@ -571,21 +568,20 @@ inline void HasenGaugeToSingle(GFF &Uf, const GFD &Ud) {
   }
 }
 
-// ---- HASEN_GRID_FUSED_CLOVER_BUILD, default on (force work plan 12-03, target 2: the evictions) ----
+// ---- HASEN_GRID_FUSED_CLOVER_BUILD, default on ----
 // The compact clover term (op.Diagonal, op.Triangle) straight from the six field-strength
 // fields, in one site-local kernel, instead of the stock sequence
 //   TmpOriginal  = fillCloverYZ(Bx)*csw_r;  += fillCloverXZ(By)*csw_r;  += fillCloverXY(Bz)*csw_r;
 //   TmpOriginal += fillCloverXT(Ex)*csw_t;  += fillCloverYT(Ey)*csw_t;  += fillCloverZT(Ez)*csw_t;
 //   InstantiateClover (TmpOriginal += diag_mass);  ConvertLayout(TmpOriginal, Diagonal, Triangle)
-// which builds the full 12x12 spin-colour CloverField (1.53 GB fp64, 0.76 GB fp32 at 48^3 on 16
-// GPUs) plus one more CloverField per fill term: ~3 GB of transient device fields per fp64
-// import, written and read ~12 times. Under the 16,000 MB --device-mem cap those allocations
-// evict other fields (H2D 22.9 + D2H 17.4 GB in the Nsight window's pre-solve phases). Here
+// which builds the full 12x12 spin-colour CloverField plus one more CloverField per fill term,
+// each written and read several times; under a device-memory cap those transient allocations
+// evict other fields to the host. Here
 // each of the six spin blocks the compact layout keeps ((0,0),(0,1),(1,1),(2,2),(2,3),(3,3))
 // is accumulated as a colour matrix: the fill kernels' values (0, +-F, +-iF), each term
 // multiplied by its csw and added in the stock order, + diag_mass on the spin-diagonal blocks,
 // with HasenOpaque at the stock's kernel boundaries; then ConvertLayout's index map. Same
-// values, same operations: bit-identical (aim; test_fast_import.cc compares the fields). No
+// values, same operations: bit-identical (aim; a unit test compares the fields). No
 // CloverField is allocated (with HASEN_GRID_GPU_CLOVER_INV=1; the host inversion still takes
 // one, never opened on the device).
 inline bool FusedCloverBuildEnabled() {
@@ -682,7 +678,7 @@ void FastImportGaugeCompact(CompactWilsonCloverFermion<Impl, CompactCloverHelper
   typedef typename Impl::GaugeLinkField GaugeLinkField;
   typedef typename Op::CloverField CloverField;
 
-  // Stock calls ModifyBoundaries when fixedBoundaries (open BC); not reproduced, not ours.
+  // Stock calls ModifyBoundaries when fixedBoundaries (open BC); not reproduced here.
   GRID_ASSERT(!op.fixedBoundaries);
 
   double t0 = usecond();
@@ -820,7 +816,7 @@ void FastImportGaugeCompact(CompactWilsonCloverFermion<Impl, CompactCloverHelper
     ++n;
     cum += (t6 - t0) / 1.0e6;
     if (grid->IsBoss()) {
-      // Formatted in a local stream: std::cout's flags and precision stay as the driver set them.
+      // Formatted in a local stream: std::cout's flags and precision stay as the caller set them.
       const bool dp = std::is_same<Impl, WilsonImplD>::value;
       std::ostringstream s;
       s << std::fixed << std::setprecision(6) << "ImportTimer fast prec=" << (dp ? "D" : "F")

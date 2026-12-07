@@ -1,18 +1,14 @@
-// mg_upstream_hierarchy.h  (grid-perf-profile; the HMC's multigrid since branch mg-cleanup)
+// mg_upstream_hierarchy.h  (the HMC's multigrid on upstream Grid's classes)
 //
 // UpstreamMGHierarchy: the three-level fp32 multigrid of the HMC's light-quark rungs (GMG3
 // recipe, grid_mg_params.h), every level below the fine one assembled from upstream Grid's
 // CURRENT multigrid classes. In the HMC it is GridMGHierarchy's coarse levels: GridMGHierarchy
 // makes the level-1 near-null vectors and calls Build(); the rung solvers call OuterSolve().
-// It replaced a multigrid on Grid's deprecated classes (DeprecatedGeneralCoarsenedMatrix with
-// the probe's FlexibleGCR / MGPreconditioner chain), removed on branch mg-cleanup (2026-12-03)
-// and reachable at the fork's tag on commit 8b076175. Port record:
-// __docs/2026_11_25_handoff_mg_port_to_upstream_classes.md.
 //
 // Upstream's ready-made chain (PVdagMMultiGridCoarsening / PVdagMMultiGridSolver,
 // PVdagMMultiGrid.h) asserts a 5D fine grid and hard-codes the domain-wall Pauli-Villars
-// operator, so it cannot take our 4D Wilson-clover Schur operator on the Odd checkerboard. This
-// file composes the classes underneath it, the way that chain does, for our operator:
+// operator, so it cannot take a 4D Wilson-clover Schur operator on the Odd checkerboard. This
+// file composes the classes underneath it, the way that chain does, for that operator:
 //
 //   piece                                 upstream class
 //   coarse operators L1, L2               MultiGeneralCoarsenedOperator (unvectorised coarse
@@ -39,16 +35,16 @@
 // Lifetimes: grids are created in the constructor and outlive every level object; the coarse
 // operators hold their D+1 grid by pointer (SetGrid) and must let go before it dies, which
 // DestroyLevels() and the member order guarantee. The dense bottom is made at the first build
-// and re-imported by every later one, so that no build hands new device memory to MPI (the
-// memory a build left behind, branch mg-build-memory: DestroyLevels).
+// and re-imported by every later one, so that no build hands new device memory to MPI (freed
+// memory that MPI has seen does not come back to the device: DestroyLevels).
 //
-// Refresh modes (branch mg-refresh-modes-v2, __docs/2026_12_03_mg_refresh_modes_plan.md):
-// Recoarsen() renews the coarse levels in place on a new gauge field, with the level-1 basis
+// Refresh modes: Recoarsen() renews the coarse levels in place on a new gauge field, with the level-1 basis
 // kept (recoarsen) or replaced by a refreshed one (GridMGHierarchy's refresh); Build() is the
 // cold path and is unchanged.
 //
-// Requires the fork's fix to MultiGeneralCoarsenedOperator::CoarsenOperator (phases carry the
-// subspace's checkerboard); without it the Odd coarsening aborts in CBFromExpression.
+// Requires MultiGeneralCoarsenedOperator::CoarsenOperator to give its probe phases the
+// subspace's checkerboard, as this tree's Grid does; without it the Odd coarsening aborts in
+// CBFromExpression.
 
 #pragma once
 
@@ -291,7 +287,7 @@ class UpstreamMGHierarchy {
   // the GCR bottom and the chains hold only references, so they see the new operators as they
   // are. So no new device memory reaches MPI either: the level-1 and level-2 operators exchange
   // halos through PaddedCell's persistent buffers, and the dense setup's transfers use the
-  // process's BlockCyclicCommsBuffers (the same reasons as for a Build, branch mg-build-memory).
+  // process's BlockCyclicCommsBuffers (the same reasons as for a Build).
   // Times() gets the split (chains = 0).
   //   basis: a new level-1 basis (GridMGHierarchy's refresh), 2*nbasis fields on cb_; used as
   //     scratch (CoarsenOperator block-orthonormalises it in place) and freed. Null = keep the
@@ -368,7 +364,7 @@ class UpstreamMGHierarchy {
   // Krylov (MrhsPGCRNonHermitian, Nrhs 1, GridMGParams' outer restart length) preconditioned by
   // the chain of the chosen coarsest level. Returns the outer iteration count. The caller
   // checks the true residual. The PGCR classes print every step on GridLogMessage, which --log
-  // cannot turn off (upstream issue 22): muted for the solve, restored after. MrhsPGCR applies
+  // cannot turn off: muted for the solve, restored after. MrhsPGCR applies
   // the operator once more at convergence for its own (muted) log line.
   int OuterSolve(LinearOperatorBase<LatticeFermionD> &linop, const LatticeFermionD &b,
                  LatticeFermionD &x, RealD tol, Bottom bottom, const std::string &name)
@@ -405,7 +401,8 @@ class UpstreamMGHierarchy {
   // ---- diagnostics -------------------------------------------------------------------------
   // Level-1 Galerkin defect ||A1 x - P^dag Mpc P x|| / ||A1 x|| on a random coarse vector,
   // through the transfer the solve uses. At hops 1 the 9-point stencil cannot hold the 2-hop
-  // Mpc, so this is of order 5e-2, not rounding; with GRID_MG_STENCIL=exact (33 points) it is.
+  // Mpc, so this is a truncation error, not rounding; with GRID_MG_STENCIL=exact (33 points) it
+  // is rounding.
   RealD CertifyLevel1()
   {
     GRID_ASSERT(built_);
@@ -645,7 +642,7 @@ class UpstreamMGHierarchy {
     gen.Name("L2vectors");
     gen.SetZeroGuess(1);
     CoarseVector1 noise(C1One_.get()), guess(C1One_.get());
-    MuteSolverLog mute;  // the PGCR's per-step lines (upstream issue 22)
+    MuteSolverLog mute;  // the PGCR's per-step lines
     for (int b = 0; b < kNb2; ++b) {
       gaussian(*rng1_, noise);
       RealD scale = std::pow(norm2(noise), -0.5);
@@ -799,9 +796,8 @@ class UpstreamMGHierarchy {
   BuildTimes times_;
 };
 
-// A standalone form of the rung solver contract of GridMGSchurSolver, written for the side-by-side
-// test test_mg_upstream_ab.cc (removed on branch mg-cleanup, in git history up to 203d60df; the
-// HMC and test_grid_mg_odd use GridMGSchurSolver itself):
+// A standalone form of the rung solver contract of GridMGSchurSolver on an UpstreamMGHierarchy
+// alone (the HMC and test_grid_mg_odd use GridMGSchurSolver itself):
 //   sol = (Mpc^dag Mpc)^-1 src  as  y = g5 Mpc^-1 (g5 src),  sol = Mpc^-1 y,
 // each Mpc solve UpstreamMGHierarchy::OuterSolve (the call GridMGSchurSolver makes), then one
 // true-residual check. MrhsPGCRNonHermitian also applies the operator once at convergence for

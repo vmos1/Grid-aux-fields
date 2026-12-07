@@ -1,17 +1,15 @@
 #pragma once
-// padded_stout.h  (force work outside the solves, target 1: smearing + pullback;
-// __docs/2026_12_03_force_work_plan.md)
+// padded_stout.h  (stout smearing and its chain-rule pullback without Cshift)
 //
 // PaddedSmearedConfiguration<Gimpl>: Grid's SmearedConfiguration (Grid/qcd/smearing/
 // GaugeConfiguration.h, upstream) with the stout smearing (fill_smearedSet ->
 // Smear_Stout::smear) and the chain-rule pullback (smeared_force -> AnalyticSmearedForce)
-// rebuilt without Cshift. The driver makes one of these instead of the stock object unless
+// rebuilt without Cshift. A caller makes one of these instead of the stock object unless
 // HASEN_GRID_PADDED_SMEAR=0 (read once, default_on_switch.h: unset, empty or 1 = this class, the
-// default since 2026-12-03; 0 = the stock SmearedConfiguration and nothing here runs; any other
+// default; 0 = the stock SmearedConfiguration and nothing here runs; any other
 // value exits with an error).
 //
-// What changes, per smearing and per pullback (48^3 on 16 GPUs, Nsight 12-03: 0.43 s per
-// smearing, 0.92-1.07 s per pullback, 240 s per trajectory with ~105 s of it GPU idle):
+// What changes, per smearing and per pullback:
 //   * The APE staple sum C (Smear_APE::smear, 12 WilsonLoops::Staple calls with 4 PeekIndex
 //     and 6 Cshifts each) and the APE derivative (Smear_APE::derivative, 12 StapleUpper calls,
 //     5 Cshifts and 3 AddLink each) run as one PaddedCell exchange of the links (and one of
@@ -21,13 +19,13 @@
 //     exchange is ExchangePeriodic (face exchange, no Cshift, so no MPI_Barrier per shift).
 //   * Every PeekIndex / PokeIndex of these routines is a coalesced copy (padded_helpers.h).
 //   * The debug-only plaquette that fill_smearedSet computes on every smearing is computed only
-//     when GridLogDebug is active (as patch 08 did for get_U): nothing else reads it.
+//     when GridLogDebug is active (as get_U does): nothing else reads it.
 // What does not change: the site-local stout algebra (Ta, exponentiate_iQ, set_iLambda, the
 // SigmaK assembly, the outer U^dag F and U Sigma products, projectForce) is the stock Lattice
 // code, statement by statement, on the same Lattices; the log lines ("Smearing in", " Gauge
 // Configuration: Smeared Force chain rule took") are the stock ones.
 //
-// Numerics: BIT-IDENTICAL to the stock chain (aim; checked by test_cmunu_stencil.cc). The
+// Numerics: BIT-IDENTICAL to the stock chain (aim; checked by a unit test). The
 // two kernels evaluate the stock statements in the stock association and accumulation order
 // (Staple: staple = 0 + A; += B; Cup += staple*rho; C = adj(Cup). Derivative: SigmaK_mu +=
 // T1; += T2; += T3; += lower(x-nu), per nu ascending, each term with the stock product order),
@@ -37,13 +35,12 @@
 // Applicability (else the stock code runs, with a one-line notice): the stout smearing must
 // be Smear_Stout's default construction (APE base, rho constant off the diagonal, no
 // orthogonal direction: all 12 off-diagonal SmearRho entries non-zero) and Gimpl periodic
-// (plain Cshift link shifts). The driver's Smear_Stout(STOUT_RHO) is that case.
+// (plain Cshift link shifts). Smear_Stout(rho) with the default orthogdim = -1 is that case.
 //
-// Memory per GPU at 48^3x96 on 16 GPUs (382 MB per GaugeField, padded local 48.26.26.26 ->
-// 486 MB per padded GaugeField): persistent only the stencil table (21 points x 16 B x 210,912
-// padded outer sites = 68 MB) and Face_exchange's static face buffers for the GaugeField type
-// (2 x 32 MB). Transient per pullback: padded U, padded iLambda, padded SigmaK, C, SigmaK,
-// iLambda (~2.6 GB), in place of the stock path's link-field temporaries and Cshift buffers.
+// Memory: persistent only the stencil table (21 points x 16 B per padded outer site) and
+// Face_exchange's static face buffers for the GaugeField type. Transient per pullback: padded U,
+// padded iLambda, padded SigmaK, C, SigmaK, iLambda, in place of the stock path's link-field
+// temporaries and Cshift buffers.
 #include <Grid/Grid.h>
 #include <Grid/qcd/action/pseudofermion/hasen/padded_helpers.h>
 

@@ -137,9 +137,8 @@ public:
 // handle, which a buffer never used again is only by eviction.  Made per
 // inverse, as these buffers were, every dense coarsest-level setup thus left
 // its transfer buffers behind: an HMC multigrid that rebuilds it at every
-// gauge update lost about 0.5 GB per GPU per rebuild at 48^3x96 on 16 GPUs,
-// outside Grid's MemoryManager (whose counts did not move), until cudaMalloc
-// failed.  Kept, the same two allocations serve every inverse of the process
+// gauge update lost device memory at every rebuild, outside Grid's
+// MemoryManager (whose counts do not move), until cudaMalloc fails.  Kept, the same two allocations serve every inverse of the process
 // after its first: the addresses MPI sees never change (the reason
 // BlockCyclicSumma already kept its ring buffers across Multiply calls, and
 // PaddedCell keeps its exchange buffers).

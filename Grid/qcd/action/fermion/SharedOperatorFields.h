@@ -4,7 +4,7 @@
 
     Source file: ./lib/qcd/action/fermion/SharedOperatorFields.h
 
-    Fork-local (vmos1/Grid-aux-fields, branch pure-hmc), not upstream Grid.
+    Sharing of gauge-derived fields between fermion operators.
 
 *************************************************************************************/
 /*  END LEGAL */

@@ -1,14 +1,11 @@
-// test_grid_mg_odd.cc  (pure-Grid HMC: standalone test of the multigrid rung solver)
+// test_grid_mg_odd.cc  (standalone test of the multigrid rung solver)
 //
 // Standalone check of the Grid multigrid rung solver (src/grid_mg/) on the checkerboard the HMC
 // uses, before any HMC run: GridMGHierarchy (the level-1 near-null vectors, then upstream Grid's
 // multigrid classes for every coarser level, mg_upstream_hierarchy.h) and GridMGSchurSolver,
-// built as the driver builds them. Validates the fork's checkerboard fix to
-// MultiGeneralCoarsenedOperator::CoarsenOperator (without it an Odd build aborts in
-// CBFromExpression) and the solver. Spec of the original: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md
-// §2 item 8 and §4 item 1. Rewritten on branch mg-cleanup (2026-12-03), when the
-// deprecated-class multigrid it used to check was removed: the same property on the multigrid
-// the HMC now runs.
+// built as the driver builds them. Validates the checkerboard fix to
+// MultiGeneralCoarsenedOperator::CoarsenOperator in this tree's Grid (without it an Odd build
+// aborts in CBFromExpression) and the solver.
 //
 // For each requested checkerboard it
 //   1. builds a GridMGHierarchy with both solve chains (dense and GCR coarsest level) on the
@@ -38,8 +35,8 @@
 // GRID_MG_* variables tune the hierarchy (grid_mg_params.h). --block2 overrides GRID_MG_BLOCK2;
 // `auto` (default) keeps the configured block2 if the geometry admits it and otherwise lowers
 // each dimension to the largest value whose level-2 local extent also divides the fp32 SIMD
-// layout, printing the choice: best2's 2.3.3.3 cannot divide the 16^3 level-1 lattice 4.4.4.12
-// on any decomposition (1.1.2.2 gives 2.2.1.3, the HMC smoke's GRID_MG_BLOCK2). ⚠️ --mpi 1.1.1.4
+// layout, printing the choice: the default 2.3.3.3 cannot divide the 16^3 level-1 lattice
+// 4.4.4.12 on any decomposition (1.1.2.2 gives 2.2.1.3). ⚠️ --mpi 1.1.1.4
 // is unusable for any MG geometry at 16^3: the level-1 local T extent 3 does not divide the
 // fp32 SIMD layout 1.2.2.2. Use 1.1.2.2 or 1.2.2.1 on 4 GPUs.
 
@@ -145,7 +142,7 @@ int main(int argc, char **argv)
     const std::string block2_arg = arg_string(argc, argv, "--block2", "auto");
     const double stout_rho = arg_double(argc, argv, "--stout-rho", 0.125);
     const int stout_nsmear = arg_int(argc, argv, "--stout-nsmear", 1);
-    // --recoarsen-check (diagnostic of the refresh modes' recoarsen; off = the test as before):
+    // --recoarsen-check (diagnostic of the refresh modes' recoarsen; off = only the checks above):
     // after the checks above, recoarsen on the SAME gauge field in several ways and compare the
     // coarse operators, the stored basis and the solves with the build's (see RecoarsenCheck).
     const bool rc_check = GridCmdOptionExists(argv, argv + argc, "--recoarsen-check");
@@ -351,9 +348,9 @@ int main(int argc, char **argv)
       // build vectors and the exported ones lie from its span), and one normal-equation solve per
       // coarsest level (outer iterations, as the SOLVE lines above).
       //   recoarsen-keep0      UpstreamMGHierarchy::Recoarsen(nullptr, false): basis exported from
-      //                        the projector store, level-2 vectors regenerated (B on 12-04)
+      //                        the projector store, level-2 vectors regenerated
       //   recoarsen-keep0-2    the same again (does it accumulate?)
-      //   recoarsen-keep1      Recoarsen(nullptr, true): level-2 vectors kept (C)
+      //   recoarsen-keep1      Recoarsen(nullptr, true): level-2 vectors kept
       //   recoarsen-keep1-2    the same again
       //   rawbasis-keep0       Recoarsen(&raw, false) with the build's own raw vectors, doubled
       //                        as Build does: the refresh path's coarsening without the warm
@@ -480,14 +477,14 @@ int main(int argc, char **argv)
         // (the HMC's generate_momenta and update_field). Each track starts from the build on U_0:
         //   stale         no setup action (the hierarchy of U_0 on U_k): what a recoarsen must beat
         //   direct-keep1  one Recoarsen(nullptr, true) on U_k straight from the build
-        //   seq-keep1     Recoarsen(nullptr, true) on U_1, U_2, ... in turn (C's sequence);
+        //   seq-keep1     Recoarsen(nullptr, true) on U_1, U_2, ... in turn;
         //                 ref = direct-keep1 of the same k: a recoarsen is a function of the basis,
         //                 the kept level-2 vectors and U_k only, so any difference is state
         //   seq-keep0     Recoarsen(nullptr, false) in turn (level-2 vectors regenerated)
         //   rawbasis      Recoarsen(&raw, false) on U_k: the build's raw vectors, which span the
         //                 stored basis (the refresh path's coarsening without the warm rounds);
         //                 ref = seq-keep0 of the same k
-        //   seq-refresh   GridMGHierarchy's refresh on U_1, U_2, ... in turn (RF's action)
+        //   seq-refresh   GridMGHierarchy's refresh on U_1, U_2, ... in turn (the default soft action)
         //   rebuild       H.Build() on U_k (new level-1 vectors): the best a setup can do
         // Cheap per step: the gauge move, the setup action, the dense-chain solve (light measure);
         // the full measure (basis checks, low-mode probes, GCR chain) at the last step only.
@@ -554,7 +551,7 @@ int main(int argc, char **argv)
                 U.Recoarsen(&b, false);
               },
               [&](int k) { return &s_seq0[k]; }, nullptr);
-        // RF's action in sequence: GridMGHierarchy's refresh (warm rounds on the kept raw vectors,
+        // The default soft action in sequence: GridMGHierarchy's refresh (warm rounds on the kept raw vectors,
         // then the coarsening) on every U_k, through the soft tier as the HMC triggers it (the
         // pending flag before the gauge import, the action at Prepare). It changes the raw
         // vectors, so it runs after every track that reads them.

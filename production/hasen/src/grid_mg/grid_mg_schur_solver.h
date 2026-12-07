@@ -1,4 +1,4 @@
-// grid_mg_schur_solver.h  (pure-Grid HMC: the fp32 three-level multigrid as a rung solver)
+// grid_mg_schur_solver.h  (the fp32 three-level multigrid as a rung solver)
 //
 // GridMGSchurSolver: one per MG rung. Fills both the DerivativeSolver and the ActionSolver slot
 // of a TwoFlavourSchurCloverRatioAction (through TwoFlavourSchurCloverRatioActionRungSolver),
@@ -7,7 +7,7 @@
 //
 //     sol = (Mpc^dag Mpc)^-1 src
 //
-// carrying the Odd checkerboard. Realised, as the QUDA hybrid does, by two Mpc solves through
+// carrying the Odd checkerboard. Realised by two Mpc solves through
 // gamma5-hermiticity (Mpc^dag = g5 Mpc g5 on a half lattice, so no zero-padding):
 //
 //     y = g5 Mpc^-1 (g5 src),   sol = Mpc^-1 y.
@@ -22,9 +22,8 @@
 //         action is GRID_MG_SOFT_ACTION, a warm refresh by default, see grid_mg_hierarchy.h)
 //   hard  true residual > rsd_tol_factor * tol  => H.ForceRebuildNow(), re-solve once,
 //         GRID_ASSERT if still above the factor (always a cold rebuild).
-// Spec: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md §1 and §2 item 6.
 //
-// M3: the same class also fills a rung's HeatbathSolver slot (HASEN_GRID_MG_HEATBATH_RUNGS):
+// The same class also fills a rung's HeatbathSolver slot (HASEN_GRID_MG_HEATBATH_RUNGS):
 // refresh() calls it with linop = Vpc = SchurDifferentiableOperator(NumOp), the rung's HEAVIER
 // mass ladder[k+1], and the contract is the same (Vpc^dag Vpc)^-1 on Odd; the outer GCR runs on
 // that linop, so only the preconditioner is at the donor mass. Built non-donor at cg_tol_act
@@ -77,7 +76,7 @@ class GridMGSchurSolver : public RungSolverBase {
     }
   }
 
-  // M3, the MG heatbath (HASEN_GRID_MG_HEATBATH_RUNGS): a NON-donor solver whose solve can run
+  // The MG heatbath (HASEN_GRID_MG_HEATBATH_RUNGS): a NON-donor solver whose solve can run
   // before the donor's SetGauge of the same gauge field. The heatbath of a sharing rung is one:
   // with HASEN_STRANGE_RUNGS putting the donor on the strange level and the sharer on light,
   // Integrator::refresh (levels in order) refreshes the sharer first, and at the first
@@ -272,7 +271,7 @@ class GridMGSchurSolver : public RungSolverBase {
   std::string name_;
   bool donor_;
   bool dense_;                    // dense coarsest level (else GCR)
-  bool import_if_stale_ = false;  // M3 heatbath mode, ImportIfHierarchyStale()
+  bool import_if_stale_ = false;  // heatbath mode, ImportIfHierarchyStale()
   long long calls_ = 0;
   long long stale_imports_ = 0;
   SolveStats last_[2];

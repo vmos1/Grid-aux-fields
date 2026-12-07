@@ -110,9 +110,8 @@ public:
   //         back.  Extra device memory: N*N*16 B (1.2 GB at N=8640).
   //   CUDA: the same pair through cuSOLVER's 64-bit API, cusolverDnXgetrf +
   //         cusolverDnXgetrs (inverseLUCuda).  cuBLAS getriBatched at batch 1
-  //         is the same overhead-bound small-matrix routine as rocSOLVER's:
-  //         measured 66 s for the big leaves (W = 3072) of a 48^3x96 coarse-
-  //         coarse inverse on 16 A100s, with every other rank waiting.
+  //         is the same overhead-bound small-matrix routine as rocSOLVER's,
+  //         and every other rank waits for the big leaves.
   //   other backends: falls through to inverseBatched(batch 1).
   // Why: rocSOLVER getri_batched is a small-matrix routine -- measured 0.35 s
   // at N=1920, 0.53 s at 4320, 1.84 s at 8640 (n^1.2-1.8, i.e. overhead

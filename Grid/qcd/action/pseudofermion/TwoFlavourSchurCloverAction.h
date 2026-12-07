@@ -1,7 +1,7 @@
 #pragma once
 // Two-flavour Schur-complement pseudofermion action for Wilson-Clover.
 //
-// Paired with QCDLogDetCloverEOAction for the even-even block:
+// Paired with a log-det action for the even-even block (QCDLogDetCompactCloverEOAction):
 //   det(M†M) = det(Mee†Mee) × det(Mpc†Mpc)
 //
 // This action handles:  S_pf = Phi† (Mpc†Mpc)^{-1} Phi   [Phi on odd sublattice]
@@ -13,8 +13,7 @@
 //   3. Even-site chain rule: Moe Mee^{-1} dMee/dU Mee^{-1} Meo
 
 #include <Grid/qcd/action/fermion/WilsonCloverFermion.h>
-// M5 fused clover force (opt-in, HASEN_GRID_FUSED_CLOVER_FORCE=1): resolved through -I$HB/src
-// (build_driver_stock.sh, build_test_*.sh). Local edit, not in the Grid-TXQCD fork copy.
+// Fused clover force (opt-in, HASEN_GRID_FUSED_CLOVER_FORCE=1).
 #include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
 #include <Grid/qcd/action/pseudofermion/hasen/import_guard.h>
 
@@ -106,9 +105,9 @@ public:
     dSdU = dSdU + tmp;
 
     if (FusedCloverForceEnabled()) {
-      // M5 fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE=1, src/clover_force/
-      // fused_clover_force.h): the four MooDeriv/MeeDeriv calls of the else branch become
-      // four outer products (each result is added with +1 there) and ONE clover pass.
+      // Fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE=1, hasen/fused_clover_force.h):
+      // the four MooDeriv/MeeDeriv calls below become four outer products (each result is
+      // added with +1 there) and ONE clover pass.
       FusedCloverForce<Impl> fused(fcbgrid);
       fused.AccumulateMoo(1.0, Y, X);            // FermOp.MooDeriv(Y, X) -> dSdU + tmp
       fused.AccumulateMoo(1.0, X, Y);            // FermOp.MooDeriv(X, Y) -> dSdU + tmp

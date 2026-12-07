@@ -333,9 +333,8 @@ public:
   virtual GaugeField &get_U(bool smeared = false)
   {
     // get the config, thin links by default
-    // Patch 08: the plaquette below exists only for a GridLogDebug print; computing it costs a
-    // full-lattice reduction per call (~10 s per 48^3x96 trajectory), so do it only when Debug
-    // logging is active. Nothing else reads impl_plaq: the returned field is unchanged.
+    // The plaquette below exists only for a GridLogDebug print; computing it costs a
+    // full-lattice reduction per call, so do it only when Debug logging is active. Nothing else reads impl_plaq: the returned field is unchanged.
     if (smeared)
     {
       if (smearingLevels)

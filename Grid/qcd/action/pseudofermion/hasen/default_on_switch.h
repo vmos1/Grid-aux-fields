@@ -1,10 +1,9 @@
 #pragma once
-// default_on_switch.h: how the five force-work switches are read (force work plan 12-03,
-// __docs/2026_12_03_force_work_plan.md): HASEN_GRID_PADDED_SMEAR, HASEN_GRID_FS_STENCIL,
-// HASEN_GRID_FAST_LINKS, HASEN_GRID_FUSED_CLOVER_BUILD, HASEN_GRID_DEVICE_MAXNORM.
-// Default ON since 2026-12-03 (user decision, after the 16^3 gate and the 48^3 timing showed
-// every path exact): unset or empty = the fast path; 1 = the fast path; 0 = the original path
-// (upstream Grid's own code, kept for comparison); any other value exits with an error.
+// default_on_switch.h: how the five default-on switches are read: HASEN_GRID_PADDED_SMEAR,
+// HASEN_GRID_FS_STENCIL, HASEN_GRID_FAST_LINKS, HASEN_GRID_FUSED_CLOVER_BUILD,
+// HASEN_GRID_DEVICE_MAXNORM.
+// Unset or empty = the fast path; 1 = the fast path; 0 = the original path (upstream Grid's
+// own code, kept for comparison); any other value exits with an error.
 // Each caller reads its switch once (function-local static).
 #include <cstdlib>
 #include <cstring>

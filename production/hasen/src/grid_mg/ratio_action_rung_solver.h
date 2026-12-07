@@ -1,13 +1,7 @@
 #pragma once
-// ratio_action_rung_solver.h  (pure-Grid HMC, M2)
+// ratio_action_rung_solver.h
 //
-// Renamed copy of the Grid-TXQCD fork's
-// Grid/qcd/action/pseudofermion/TwoFlavourSchurCloverRatioActionQuda.h (fork commit 0ed7c199,
-// 2026-07-14), which has no QUDA dependency: TwoFlavourSchurCloverRatioActionQuda ->
-// TwoFlavourSchurCloverRatioActionRungSolver, QudaRungSolverBase -> RungSolverBase, includes and
-// comment adapted, code otherwise identical. See src/grid_mg/PROVENANCE.md.
-//
-// Wires a rung solver (a RungSolverBase: GridMGSchurSolver, grid_mg_schur_solver.h, or since M3
+// Wires a rung solver (a RungSolverBase: GridMGSchurSolver, grid_mg_schur_solver.h, or
 // MixedPrecCGRungSolver, mixed_cg_rung_solver.h) into
 // the carried TwoFlavourSchurCloverRatioAction's DerivativeSolver/ActionSolver slots. Both act
 // on Mpc(DenOp), the lighter mass of the rung. HeatbathSolver acts on Vpc(NumOp), the heavier
@@ -23,7 +17,7 @@
 // it with WilsonImplR and CompactWilsonCloverFermion<WilsonImplR, CompactCloverHelpers<...>>).
 
 #include <Grid/Grid.h>
-// The carried header (5_studies/hasenbusch_tune/include/, found first via -I$HB/include).
+// The Schur clover ratio action both wrappers below derive from.
 #include <Grid/qcd/action/pseudofermion/TwoFlavourSchurCloverRatioAction.h>
 
 #include "rung_solver_base.h"
@@ -63,7 +57,7 @@ class TwoFlavourSchurCloverRatioActionRungSolver
 };
 
 // ---------------------------------------------------------------------------------------------
-// M3 addition (new code, not from the fork): a ratio rung whose deriv and S keep the plain
+// A ratio rung whose deriv and S keep the plain
 // Grid CG solvers of the default route (separate DS and AS objects, i.e. the base's 4-argument
 // behaviour: CG_deriv at cg_tol_drv, CG_action at cg_tol_act) while its HeatbathSolver is a
 // RungSolverBase with gauge-dependent state (the driver's HASEN_GRID_MIXED_CG_HEATBATH_RUNGS

@@ -1,24 +1,22 @@
 // gen_qcd_hasenbusch_tune_compact_schur.cc
 //
 // LEAN + FAST variant: compact-clover storage (CompactWilsonCloverFermion, ~6x
-// smaller host footprint → fits 48^3x96 on 2 nodes) AND an EO-Schur light sector
-// (vs the unpreconditioned full-operator "Tail" in gen_qcd_hasenbusch_tune_compact.cc).
-// The two axes are orthogonal — see __docs/2026_6_21_compact_vs_eoschur.md.  The light
-// det(M_l)^2 is represented in the SAME EO-Schur form the production 2+1 driver uses
+// smaller host footprint) AND an EO-Schur light sector
+// (vs an unpreconditioned full-operator "Tail").  The two choices are independent.
+// The light det(M_l)^2 is represented in EO-Schur form
 // (TwoFlavourSchurCloverAction monomial + QCDLogDetCompactCloverEOAction, plus
-// TwoFlavourEvenOddRatio levels when HASEN_LADDER is set).  Forked from
-// gen_qcd_hasenbusch_tune_compact.cc; only the LIGHT sector differs.
+// TwoFlavourSchurCloverRatioAction levels when HASEN_LADDER is set).
 //
 // Standalone Hasenbusch mass tuning for 2+1f Wilson-clover QCD.
 // Intended for the cl21_48_96_b6p3_m0p2416_m0p2050 ensemble (or any ensemble
-// with env-var overrides).  Built with the TXQCD production Makefile so QUDA
-// is available for the strange RHMC force.
+// with env-var overrides).  With -DGRID_HAVE_QUDA, QUDA is available for the
+// strange RHMC force; without it the QUDA blocks drop out.
 //
 // Physics: represents det(M_l)^2 as a Hasenbusch ratio chain (HASEN_LADDER)
 //          capped by a bare-det tail at the heaviest ladder mass, matching the
-//          Chroma cfg_2000 action (no Pauli-Villars).
+//          ensemble's Chroma action (no Pauli-Villars).
 // Prints a "FORCES traj=N ..." line per trajectory for easy grep + analysis.
-// Checkpointing (2026-07-08, roadmap D): opt-in via CKPT_DIR — per-trajectory
+// Checkpointing: opt-in via CKPT_DIR — per-trajectory
 // ILDG .lime config + RNG state, with CKPT_RESUME_TRAJ stream resume.  Unset =
 // the original no-output tuning behavior.  See the Checkpointer block in main.
 //
@@ -29,8 +27,8 @@
 //                  bare-det tail mass (no Pauli-Villars is appended).
 //   HASEN_TAIL_LEVEL  "outer" (default) = tail integrates with the ladder
 //                  rungs; "inner" = tail on the fine gauge level — Chroma's
-//                  actual has_cancel_2flav placement (cfg_2000 XML puts it in
-//                  the inner n_steps=2 sub-integrator WITH lw_tree_gauge).
+//                  has_cancel_2flav placement (the ensemble's Chroma input puts it
+//                  in the inner n_steps=2 sub-integrator with lw_tree_gauge).
 //   HASEN_QUDA_CG_TAIL  Set to 1 to run the tail's deriv (cg_tol_drv) and
 //                  action (cg_tol_act) solves through plain QUDA CG instead of
 //                  Grid mixed-precision CG.  The tail heatbath needs no solve
@@ -47,18 +45,18 @@
 //                  where they use the multigrid; set EMPTY = none (GCR everywhere).
 //                  The multigrid's refresh modes are GRID_MG_SOFT_ACTION, _ESCALATE_WITHIN,
 //                  _REFRESH_ROUNDS, _RECOARSEN_EVERY, _KEEP_LEVEL2, _TRAJ_RESET
-//                  (src/grid_mg/grid_mg_params.h). Defaults = RF since 2026-12-05: a warm
+//                  (src/grid_mg/grid_mg_params.h). Defaults: a warm
 //                  refresh on the soft trigger and a cold rebuild at the start of every
-//                  trajectory. GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0 = A, the
+//                  trajectory. GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0 gives the
 //                  former default (a rebuild on the soft trigger, setup kept across trajectories).
-//   HASEN_GRID_MG_UPSTREAM  Retired with the second multigrid backend (2026-12-03): 1 is
+//   HASEN_GRID_MG_UPSTREAM  Retired with the second multigrid backend: 1 is
 //                  accepted and does nothing, 0 exits.
 //   HASEN_GRID_MIXED_CG_RUNGS  Ratio rungs (none in HASEN_GRID_MG_RUNGS) whose deriv and
 //                  action solves run Grid mixed-precision CG (one solver, cg_tol_drv).
 //   HASEN_GRID_MIXED_CG_HEATBATH_RUNGS  Ratio rungs (none in HASEN_GRID_MG_HEATBATH_RUNGS)
 //                  whose heatbath runs Grid mixed-precision CG (cg_tol_act).  All three:
 //                  unset = the plain Grid CG route, byte-identical.
-//   HASEN_GRID_FUSED_CLOVER_FORCE  1 = fused clover force (M5 fix 2, src/clover_force/): the
+//   HASEN_GRID_FUSED_CLOVER_FORCE  1 = fused clover force (hasen/fused_clover_force.h): the
 //                  ratio rungs, the tail and the strange MP RHMC accumulate their MooDeriv/MeeDeriv
 //                  outer products and run ONE clover-derivative pass per force call.  Unset,
 //                  empty or 0 = the per-call derivatives, byte-identical; other values exit(1).
@@ -69,26 +67,23 @@
 //                  in (0,1), default 0.01, on |r|^2 (= QUDA's delta 0.1, which acts on |r|).  Unset, empty
 //                  or 0 = MixedPrecisionConjugateGradient, byte-identical; other values exit(1).
 //   HASEN_GRID_PADDED_SMEAR, HASEN_GRID_FS_STENCIL, HASEN_GRID_FAST_LINKS,
-//   HASEN_GRID_FUSED_CLOVER_BUILD, HASEN_GRID_DEVICE_MAXNORM  The force work outside the solves
-//                  (2026_12_03_force_work_plan.md): padded-cell stout smearing and pullback, the
+//   HASEN_GRID_FUSED_CLOVER_BUILD, HASEN_GRID_DEVICE_MAXNORM  The force work outside the solves:
+//                  padded-cell stout smearing and pullback, the
 //                  import's field strength through a padded stencil, the doubled links with cached
 //                  coordinates, the compact clover term in one kernel, the force-max on the device.
-//                  DEFAULT ON (since 2026-12-03): unset, empty or 1 = these paths, bit-identical to
+//                  DEFAULT ON: unset, empty or 1 = these paths, bit-identical to
 //                  the original ones; 0 = the original path (upstream Grid's code); other values
 //                  exit(1). Parsing: Grid/qcd/action/pseudofermion/hasen/default_on_switch.h.
 //   N_TRAJ         Number of trajectories (default 5)
 //   MDSTEPS        MD steps per trajectory (default 20)
 //   IMPORT_CFG     Path to starting gauge config (NERSC or Chroma LIME)
-//   QUDA_FORCE     Set to 1 to use QUDA for strange RHMC force
-//   MASS_LIGHT     Light quark mass (default -0.2416 for this ensemble)
-//   MASS_STRANGE   Strange quark mass (default -0.2050)
-//   CSW            Clover coefficient (default 1.20537)
-//   BETA           Gauge coupling (default 6.3)
+//   QUDA_FORCE     Set (any value) to use QUDA for strange RHMC force
+//   MASS_LIGHT     Light quark mass (default -0.2450, params.h)
+//   MASS_STRANGE   Strange quark mass (default -0.2450, params.h)
+//   CSW            Clover coefficient (default 1.24930970916466, params.h)
+//   BETA           Gauge coupling (default 6.1, params.h)
 //   U0             Mean-field u0 for LW rect coefficient (default 1.0 = tree-level)
-//   GAUGE_INNER_MULT  Gauge sub-steps per fermion step (default 4)
-//
-// Compile: listed in production/Makefile PROGRAMS — built by default.
-// Run:     see ~/projects/grid_qcd/jobs/tune-hasenbusch.sbatch
+//   GAUGE_INNER_MULT  Gauge sub-steps per fermion step (legacy level family, default 2)
 
 #include "params.h"
 #include <chrono>
@@ -111,16 +106,16 @@
 #include <Grid/algorithms/iterative/ConjugateGradientMixedPrec.h>
 #include <Grid/algorithms/iterative/ConjugateGradientMultiShiftMixedPrec.h>
 // Pure-Grid multigrid rung solver (HASEN_GRID_MG_RUNGS, _HEATBATH_RUNGS) and mixed-precision CG
-// rung solver (HASEN_GRID_MIXED_CG_RUNGS, _HEATBATH_RUNGS): header-only, in src/grid_mg/ (see
-// its PROVENANCE.md).  Nothing in them runs unless one of those variables is set.
+// rung solver (HASEN_GRID_MIXED_CG_RUNGS, _HEATBATH_RUNGS): header-only, in src/grid_mg/.
+// Nothing in them runs unless one of those variables is set.
 #include "grid_mg/grid_mg_schur_solver.h"
 #include "grid_mg/mixed_cg_rung_solver.h"
 #include "grid_mg/ratio_action_rung_solver.h"
 // MD reversibility test (HASEN_GRID_REVERSIBILITY, validation runs): header-only, src/.  Unset =
 // HybridMonteCarlo::evolve as before; see the HMC block at the end of main.
 #include "hmc_reversibility.h"
-// Fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE): header-only, src/clover_force/; the
-// carried action headers include it too.  Nothing in it runs unless the variable is 1.
+// Fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE): header-only; the Schur clover action
+// headers include it too.  Nothing in it runs unless the variable is 1.
 #include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
 // Padded-cell stout smearing and pullback (HASEN_GRID_PADDED_SMEAR): header-only.
 #include <Grid/qcd/action/pseudofermion/hasen/padded_stout.h>
@@ -140,8 +135,7 @@ using namespace TXQCDProduction;
 // ---------------------------------------------------------------------------
 // Subclass of TwoFlavourSchurCloverAction that re-syncs the SP operator from the
 // raw gauge field before each deriv(), delegating the CG work to the MP wrapper
-// installed as the DerivativeSolver.  Copied verbatim from the production 2+1
-// driver (gen_qcd_cfgs_2plus1.cc) so the light Schur tail can run a mixed-precision
+// installed as the DerivativeSolver, so the light Schur tail can run a mixed-precision
 // force on the compact operator.  Templated on the operator types → binds to
 // CompactWilsonCloverFermion (the FermOpD_/FermOpF_ args below).
 // ---------------------------------------------------------------------------
@@ -169,12 +163,11 @@ class TwoFlavourSchurCloverActionMP
     // One precisionChange with a persistent workspace (HASEN_GRID_FAST_LINKS on, the default;
     // hasen/fast_import.h), or with =0 the per-direction loop: the same values.
     HasenGaugeToSingle(UmuF, U);
-    // The fork's import dispatch (hasen/fast_import.h), as for the fp64 operator in Base::deriv:
+    // The import dispatch (hasen/fast_import.h), as for the fp64 operator in Base::deriv:
     // with HASEN_GRID_SHARE_FIELDSTRENGTH / HASEN_GRID_GPU_CLOVER_INV on, the fp32 clover term is
-    // built and inverted on the device; with both off it is the stock opF_.ImportGauge(UmuF).
-    // Stock here cost 0.93 s of host time per tail force call at 48^3 (0.57 s of it the Eigen
-    // clover inverse; call stacks of 2026-11-13). Not GuardedImportGauge: U is new at every
-    // deriv, so its skip test never hits and its shadow gauge field only takes device memory.
+    // built and inverted on the device; with both off it is the stock opF_.ImportGauge(UmuF),
+    // which builds and inverts the clover term on the host (Eigen). Not GuardedImportGauge: U is
+    // new at every deriv, so its skip test never hits and its shadow gauge field only takes device memory.
     ImportGaugeDispatch(opF_, UmuF);
     Base::deriv(U, dSdU);
   }
@@ -336,10 +329,9 @@ int main(int argc, char **argv) {
             << "  MDSTEPS=" << mdsteps << std::endl;
 
   // ── TRAJL is MANDATORY for HMC (no compiled-in default) ─────────────────────
-  // A silent trajL default lets this driver disagree with another driver's
-  // trajectory length (the 2+1 driver defaults to sqrt(2); this one used to
-  // default to 1.0), making HMC timings non-comparable.  Require TRAJL explicitly
-  // and fail fast HERE — before the (5.7 GB at 48^3) config load.  Forces-only
+  // A silent trajL default lets runs differ in trajectory length unnoticed,
+  // making HMC timings non-comparable.  Require TRAJL explicitly
+  // and fail fast HERE — before the config load.  Forces-only
   // runs don't use the integrator, so they are exempt.
   if (std::getenv("FORCES_ONLY") == nullptr) {
     const char *tl = std::getenv("TRAJL");
@@ -376,7 +368,7 @@ int main(int argc, char **argv) {
     std::cout << GridLogMessage << "HASEN_LADDER not set — single-level baseline." << std::endl;
   }
   // No Pauli-Villars: the chain is capped by a bare-det tail on the heaviest
-  // ladder mass (ladder.back()), matching the Chroma cfg_2000 action
+  // ladder mass (ladder.back()), matching the ensemble's Chroma action
   // (TWO_FLAVOR_EOPREC_CONSTDET_FERM_MONOMIAL at -0.1870), so the telescoping
   // recovers det(M_l)^2 exactly with no leftover PV factor.
 
@@ -400,7 +392,7 @@ int main(int argc, char **argv) {
   pRNG.SeedFixedIntegers({16 + seed_off, 17 + seed_off, 18 + seed_off,
                           19 + seed_off, 20 + seed_off});
 
-  // ── Checkpointer (roadmap D: config I/O) ──────────────────────────────────
+  // ── Checkpointer (config I/O) ─────────────────────────────────────────────
   // CKPT_DIR=<dir> enables per-trajectory checkpointing via Grid's stock
   // ILDGHmcCheckpointer: gauge -> <dir>/ckpoint_lat.<traj> (ILDG .lime,
   // readable back through this driver's own IMPORT_CFG path and by Chroma
@@ -467,7 +459,7 @@ int main(int argc, char **argv) {
   }
 
   // Plaquette of the loaded/initial gauge field — validates that IMPORT_CFG was
-  // read correctly (compare to the ensemble reference, e.g. cfg_2000 ≈ 0.54351).
+  // read correctly (compare to the plaquette recorded for the configuration).
   std::cout << GridLogMessage << "Initial plaquette = "
             << std::setprecision(10)
             << WilsonLoops<PeriodicGimplR>::avgPlaquette(Umu) << std::endl;
@@ -539,12 +531,12 @@ int main(int argc, char **argv) {
                      SchurDifferentiableOperator<WilsonImplF>>
       CG_strange_md(1e-6, cg_max, 50, &RBGridF, StrangeSchurOpD, StrangeSchurOpF);
 
-  // ── HASEN_GRID_FUSED_CLOVER_FORCE: fused clover force (M5 fix 2) ────────────
-  // 1 = the carried TwoFlavourSchurCloverRatioAction, TwoFlavourSchurCloverAction (tail) and
+  // ── HASEN_GRID_FUSED_CLOVER_FORCE: fused clover force ──────────────────────
+  // 1 = the TwoFlavourSchurCloverRatioAction, TwoFlavourSchurCloverAction (tail) and
   // OneFlavourSchurCloverRationalActionMP (strange) derivs accumulate their MooDeriv/MeeDeriv
   // outer products into one field and run ONE clover pass per force call
-  // (src/clover_force/fused_clover_force.h; __docs/2026_09_30_pure_grid_force_cost_analysis.md
-  // section 5 fix 2).  Hopping derivatives, LogDets and STRANGE_EVEN are untouched.  Exact up to
+  // (hasen/fused_clover_force.h; the clover derivative is real-linear in the outer product).
+  // Hopping derivatives, LogDets and STRANGE_EVEN are untouched.  Exact up to
   // summation order.  Strict parse: unset, empty or 0 = per-call derivatives (byte-identical,
   // nothing printed); 1 = on (one log line here, one per action at its first fused pass).
   if (const char *v = std::getenv("HASEN_GRID_FUSED_CLOVER_FORCE"); v && *v) {
@@ -566,11 +558,10 @@ int main(int argc, char **argv) {
   // (CG_light_md, below) and every MixedPrecCGRungSolver (HASEN_GRID_MIXED_CG_RUNGS deriv + S,
   // HASEN_GRID_MIXED_CG_HEATBATH_RUNGS heatbath) -- run ConjugateGradientReliableUpdate: ONE fp32
   // CG whose residual is recomputed in fp64 whenever |r|^2 has fallen by
-  // HASEN_GRID_RELIABLE_CG_DELTA (default 0.01: QUDA's delta acts on |r|, so its 0.1 is 0.01 here;
-  // gated and timed at 0.01 and 0.1 on 11-16, same iterations, 0.01 marginally faster)
+  // HASEN_GRID_RELIABLE_CG_DELTA (default 0.01: QUDA's delta acts on |r|, so its 0.1 is 0.01 here)
   // since the last recomputation, then the same fp64 clean-up CG at the same tolerance as MPCG's
-  // patch-up.  Why: MPCG restarts the fp32 CG about twice per solve and each restart discards the
-  // Krylov space (has0: 1,950 iterations per solve vs QUDA's 1,484, tail 829 vs 635).  Same
+  // patch-up.  Why: MPCG restarts the fp32 CG and each restart discards the Krylov space, which
+  // costs iterations.  Same
   // stopping test, so results agree to solver tolerance, not bitwise; semantics in
   // grid_mg/mixed_cg_rung_solver.h.  Untouched: CG_deriv / CG_action (plain fp64 CG), the strange
   // multishift, Grid-MG.  Strict parse: unset, empty or 0 = MPCG, byte-identical, nothing printed
@@ -601,14 +592,13 @@ int main(int argc, char **argv) {
   }
 
   // ── Actions ───────────────────────────────────────────────────────────────
-  // EO-SCHUR light sector (vs the full-operator "Tail" in the compact driver).
+  // EO-SCHUR light sector.
   //   det(M_l)^2 = [Π_k det(Schur(m_k))^2 / det(Schur(m_{k+1}))^2] · det(Schur(m_last))^2
   //                × det(M_ee(m_0))^2
   // The Schur ratios are EO ratio actions; the Schur tail is an EO-Schur monomial; the
   // clover-block (M_ee) determinants telescope across the ladder to a SINGLE log-det at the
   // LIGHTEST mass (Nf=2).  Single-level baseline (no HASEN_LADDER) → one Schur monomial + one
-  // light log-det, exactly the production 2+1 driver's light sector.  (The ladder's M_ee
-  // bookkeeping is validated by ΔH — Target B.)
+  // light log-det.
 
   // Light EO log-det: det(M_ee(mass_light))^2  (Nf=2; lightest mass = LightOps[0]).
   QCDLogDetCompactCloverEOAction<WilsonImplR> LightLogDet(*LightOps[0], 2);
@@ -616,8 +606,7 @@ int main(int argc, char **argv) {
   Action<LatticeGaugeField> *LightLogDetPtr = &LightLogDet;
 
   // HASEN_QUDA_FORCE_LOGDET=<light|strange|light,strange|all> routes the LogDet
-  // FORCE (the sigma_munu-trace clover derivative -- the one light piece v1 left
-  // in Grid) onto QUDA's fused sigma-trace kernel
+  // FORCE (the sigma_munu-trace clover derivative) onto QUDA's fused sigma-trace kernel
   // (QCDLogDetCompactCloverEOQudaForceAction).  S() stays Grid (cheap, twice per
   // traj).  Default unset -> Grid base action, deriv bit-identical.
   bool quda_force_logdet_light = false, quda_force_logdet_strange = false;
@@ -654,17 +643,17 @@ int main(int argc, char **argv) {
   // Hasenbusch ratio levels (EO/Schur-preconditioned, clover-correct).
   //   det(Schur(ladder[k]))^2 / det(Schur(ladder[k+1]))^2  via
   //   TwoFlavourSchurCloverRatioAction(NumOp=heavy, DenOp=light, DS, AS) -- the
-  //   Schur-only ratio class (no ConstEE assumption, unlike Mike's
-  //   TwoFlavourEvenOddRatio.h, which crashes here for clover).  The EE
+  //   Schur-only ratio class (no ConstEE assumption, unlike upstream's
+  //   TwoFlavourEvenOddRatio.h, which asserts ConstEE() and so aborts for clover).  The EE
   //   determinant is supplied separately by LightLogDet above (telescoping).
-  // Small Δm → well-conditioned → DP CG (CG_deriv/CG_action) suffices (as in the full-op driver).
+  // Small Δm → well-conditioned → DP CG (CG_deriv/CG_action) suffices.
   // Three independent QUDA hooks, same QudaMGSchurSolver.h wrapper (2-solve gamma5 trick is agnostic
   // to which inner solver QudaCloverInverter runs):
   //   HASEN_MG_RUNG=<csv>        -- these rungs' Mpc(DenOp) solve via QUDA MULTIGRID, each with its
   //                                 OWN full MG setup (chroma's SEPARATE-SubspaceID pattern, e.g. its
   //                                 subspace_mg at -0.187 next to mg_subspace at the light masses).
   //                                 Multi-rung = one setup's time+GPU memory PER rung: check memory
-  //                                 headroom at 48^3 before listing more than one.
+  //                                 headroom before listing more than one.
   //   HASEN_MG_SHARED_RUNGS=<csv> -- these rungs solve at their own mass with a GCR outer
   //                                 PRECONDITIONED BY the MG setup of the lowest-index HASEN_MG_RUNG
   //                                 rung (chroma's SHARED-SubspaceID pattern: one setup at the
@@ -686,7 +675,7 @@ int main(int argc, char **argv) {
   // integrator.  Both stay empty (nothing constructed) when HASEN_GRID_MG_RUNGS is unset.
   std::unique_ptr<GridMGHierarchy> GridMGH;
   std::vector<std::unique_ptr<GridMGSchurSolver>> GridMGRungSolver(n_pf);
-  // M3 (parsed and built after the Grid-MG block): the MG heatbath solvers (at NumOp's mass,
+  // Parsed and built after the Grid-MG block: the MG heatbath solvers (at NumOp's mass,
   // sharing GridMGH, so declared after it) and the mixed-precision CG rung solvers, deriv/S and
   // heatbath.  Same scope rule: before RatioPF, outside every #ifdef; empty when unset.
   std::vector<std::unique_ptr<GridMGSchurSolver>> GridMGHeatbathSolver(n_pf);
@@ -726,11 +715,8 @@ int main(int argc, char **argv) {
   // HASEN_MG_HEATBATH_RUNGS=<csv> -- route these rungs' heatbath (refresh())
   // through shared-MG GCR at the NumOp mass (ladder[k+1]) instead of plain
   // QUDA-CG, borrowing the SAME MG subspace the deriv donor already built.
-  // Rationale (measured on the base+G ladder, 3-sample FORCES_ONLY reference):
-  // the heatbath is 90.4 of 136 s per sample (66%), and PF0's refresh alone is
-  // 52.6 s vs its 9.4 s MG deriv -- refresh cost climbs steeply toward the
-  // critical mass (1.7 -> 52.6 s down the ladder) precisely because it is CG,
-  // while the MG deriv column stays flat (8-11 s).  The shared-MG constructor
+  // Rationale: a CG heatbath's cost climbs steeply toward the critical mass,
+  // while an MG solve's cost stays nearly flat down the ladder.  The shared-MG constructor
   // builds NO setup of its own, so on any rung where the deriv already runs MG
   // the setup is already sunk and the marginal cost of this routing is ~zero.
   // Takes precedence over HASEN_QUDA_CG_HEATBATH_RUNGS when a rung is in both.
@@ -739,10 +725,10 @@ int main(int argc, char **argv) {
   // DEFAULT OFF -- unset reproduces the historical plain-CG heatbath exactly.
   std::set<int> mg_heatbath_rungs = parse_rung_list("HASEN_MG_HEATBATH_RUNGS");
   // HASEN_QUDA_FORCE_RUNGS=<csv|all> -- these rungs' force ASSEMBLY (the four
-  // hopping derivs + eight clover Cmunu derivs, the ~20 s/monomial floor at
-  // 48^3) runs on QUDA fused kernels (TwoFlavourSchurCloverRatioQudaForceAction,
+  // hopping derivs + eight clover Cmunu derivs) runs on QUDA fused kernels
+  // (TwoFlavourSchurCloverRatioQudaForceAction,
   // two Wilson+sigma calls per operator).  Orthogonal to the SOLVER routing
-  // above -- but v1 requires each listed rung to already be QUDA-routed, since
+  // above -- but each listed rung must already be QUDA-routed, since
   // the rung solver's SetGauge supplies the resident gauge the force calls use.
   std::set<int> quda_force_rungs;
   if (const char *v = std::getenv("HASEN_QUDA_FORCE_RUNGS"); v && *v) {
@@ -760,8 +746,7 @@ int main(int argc, char **argv) {
   //      exit(1)s under the common HASEN_QUDA_FORCE_RUNGS=all) never fires on it.
   //  (2) The MG donor is the lowest-index own-MG rung and builds its subspace
   //      LAZILY, on its own first solve.  A skipped donor therefore never builds
-  //      it and every sharee asserts on a null handle (QudaMGSchurSolver.h:114,
-  //      reproduced 2026-08-11 with FORCES_SKIP_RUNGS=0 + MG_SHARED_RUNGS=1,2).
+  //      it and every sharee asserts on a null handle (QudaMGSchurSolver.h).
   //      Keeping the donor's solver object alive does NOT help -- only running
   //      it does -- so promote the lowest-index SURVIVING MG-capable rung to
   //      own-MG donor and re-point the remaining survivors at it.
@@ -826,21 +811,21 @@ int main(int argc, char **argv) {
   // ── Grid-MG coarsest level per solve: HASEN_GRID_MG_DENSE_RUNGS, _DENSE_HEATBATH_RUNGS ──
   // The Grid-MG solve chains (src/grid_mg/mg_upstream_hierarchy.h) end on the exact dense
   // coarsest-level solve (DenseCoarseMatrix) or on one GCR pass (GRID_MG_COARSE2_*). Default:
-  // dense for the deriv/action solves of rungs 0,1 and the heatbath of rung 0 (the solves at
-  // -0.2416 and -0.2400 on the 48^3 ladder), on those of them that use the multigrid at all; GCR
-  // for every other Grid-MG solve. Measured 12-02 at 48^3: fewer iterations at the donor's mass
-  // and next to it, more further away; tolerances are the same either way (user, 12-02; adopted
-  // after gate b, 12-03). HASEN_GRID_MG_DENSE_RUNGS=<csv> / HASEN_GRID_MG_DENSE_HEATBATH_RUNGS=
+  // dense for the deriv/action solves of rungs 0,1 and the heatbath of rung 0 (the two lightest
+  // masses), on those of them that use the multigrid at all; GCR
+  // for every other Grid-MG solve. The dense level gives fewer iterations at the donor's mass
+  // and next to it, more further away; tolerances are the same either way.
+  // HASEN_GRID_MG_DENSE_RUNGS=<csv> / HASEN_GRID_MG_DENSE_HEATBATH_RUNGS=
   // <csv> replace the default (each a subset of HASEN_GRID_MG_RUNGS / HASEN_GRID_MG_HEATBATH_RUNGS;
   // rung k's heatbath solves at ladder[k+1]); set EMPTY = GCR for all of those solves.
   // HASEN_GRID_MG_UPSTREAM selected the upstream classes while a second backend on Grid's
-  // deprecated classes existed (removed on branch mg-cleanup, 2026-12-03): 1 is accepted and
+  // deprecated classes existed (since removed): 1 is accepted and
   // does nothing (scripts set it), anything else exits.
   if (const char *v = std::getenv("HASEN_GRID_MG_UPSTREAM"); v && *v && std::string(v) != "1") {
     std::cerr << "HASEN_GRID_MG_UPSTREAM=" << v << ": the deprecated-class multigrid backend was "
-                 "removed (2026-12-03); upstream Grid's multigrid classes are the only Grid-MG "
+                 "removed; upstream Grid's multigrid classes are the only Grid-MG "
                  "backend. Unset the variable (1 is accepted and does nothing); the old backend "
-                 "is in binaries built from the fork's tag on commit 8b076175.\n";
+                 "is in older builds of this driver.\n";
     exit(1);
   }
   const std::set<int> grid_mg_listed_rungs = parse_grid_rung_list("HASEN_GRID_MG_RUNGS");
@@ -871,19 +856,18 @@ int main(int argc, char **argv) {
   // HASEN_GRID_MG_RUNGS=<csv> -- these rungs' DerivativeSolver AND ActionSolver (both solve
   //   Mpc(DenOp) at ladder[k]; one GridMGSchurSolver per rung fills both slots, at cg_tol_drv,
   //   as the QUDA hybrid does) run a fresh fp64 flexible GCR on the action's own operator,
-  //   preconditioned by ONE fp32 three-level multigrid on upstream Grid's multigrid classes (the
-  //   gq-mg GMG3 recipe = best2 with a 4-step fine post-smoother, src/grid_mg/, tunables GRID_MG_*
-  //   in grid_mg_params.h; M2 ran best2, GRID_MG_SMOOTHER_NSTEP=8 restores it), on the dense or
+  //   preconditioned by ONE fp32 three-level multigrid on upstream Grid's multigrid classes (a
+  //   4-step fine post-smoother by default, src/grid_mg/, tunables GRID_MG_*
+  //   in grid_mg_params.h; GRID_MG_SMOOTHER_NSTEP=8 gives an 8-step one), on the dense or
   //   GCR coarsest level per solve (block above).  The hierarchy sits on LightOpsF[k0], k0 = the
   //   LOWEST listed rung (the donor), and is built lazily at the donor's first solve; every
   //   other listed rung shares it unchanged (GCR at its own mass, donor's hierarchy).  Only the
   //   donor imports the gauge into it (GridMGSchurSolver::SetGauge), which is exact because the
   //   donor's monomial is pushed -- hence refreshed, evaluated and differentiated -- before
   //   every higher-index rung's, on the same gauge field.  The heatbath stays CG_action unless
-  //   HASEN_GRID_MG_HEATBATH_RUNGS routes it here too (M3 block below).
+  //   HASEN_GRID_MG_HEATBATH_RUNGS routes it here too (block below).
   //   Mutually exclusive with every QUDA rung route.  Unset or empty = nothing here runs: no
-  //   hierarchy, no solver, no output.  Spec: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md
-  //   section 3.
+  //   hierarchy, no solver, no output.
   const char *grid_mg_env = std::getenv("HASEN_GRID_MG_RUNGS");
   const bool grid_mg_on = grid_mg_env && *grid_mg_env;
   std::set<int> grid_mg_rungs;       // routed to Grid-MG (after FORCES_ONLY de-routing)
@@ -982,7 +966,7 @@ int main(int argc, char **argv) {
                                      "FORCES_ONLY; no hierarchy built" << std::endl;
     }
   }
-  // ── M3: Grid-MG heatbath + mixed-precision CG rung solvers (no QUDA) ────────
+  // ── Grid-MG heatbath + mixed-precision CG rung solvers (no QUDA) ────────────
   // HASEN_GRID_MG_HEATBATH_RUNGS=<csv> -- these rungs' HeatbathSolver (refresh() solves
   //   (Vpc^dag Vpc)^-1 with Vpc = Schur(NumOp), mass ladder[k+1], on *LightOps[k+1]) is a
   //   GridMGSchurSolver on the SAME hierarchy (GCR at ladder[k+1], donor's preconditioner),
@@ -1006,7 +990,7 @@ int main(int argc, char **argv) {
   //   MixedPrecCGRungSolver (fp32 inner CG on *LightOpsF[k], fp64 defect correction on
   //   *LightOps[k], max_inner cg_max, max_outer 50 = the tail's CG_light_md).  ONE object fills
   //   both slots (TwoFlavourSchurCloverRatioActionRungSolver), so S is solved at cg_tol_drv,
-  //   not cg_tol_act: the hybrid's (and the Grid-MG route's) convention.  No rung may also be in
+  //   not cg_tol_act: the QUDA routes' (and the Grid-MG route's) convention.  No rung may also be in
   //   HASEN_GRID_MG_RUNGS.
   // HASEN_GRID_MIXED_CG_HEATBATH_RUNGS=<csv> -- these rungs' HeatbathSolver is a
   //   MixedPrecCGRungSolver on (*LightOps[k+1], *LightOpsF[k+1]) at cg_tol_act.  No rung may
@@ -1117,21 +1101,16 @@ int main(int argc, char **argv) {
       qp_mg.use_multigrid = want_mg;
       // Diagnostic: QudaCloverParams defaults cuda_prec_sloppy=SINGLE (mixed-
       // precision inner iterations). QUDA_SLOPPY_DOUBLE=1 forces pure double
-      // precision throughout, to test whether a plain-CG rung's force
-      // discrepancy vs Grid-CG (seen at 48^3, NOT at 16^3) is caused by
-      // single-precision roundoff accumulating over the many (~1000s at 48^3
-      // near-critical rungs) CG iterations needed to hit a fixed residual
-      // tolerance -- MG needs far fewer iterations for the same tolerance, so
-      // if this hypothesis is right, only plain CG should be sensitive to it.
+      // precision throughout, to test a plain-CG rung's force for
+      // single-precision roundoff accumulated over the many CG iterations a
+      // near-critical rung needs (MG needs far fewer iterations for the same tolerance).
       if (std::getenv("QUDA_SLOPPY_DOUBLE") != nullptr) {
         qp_mg.cuda_prec_sloppy = QUDA_DOUBLE_PRECISION;
       }
-      // 48^3 antiperiodic-t: the boundary time links carry the baked-in -1
+      // Antiperiodic t: the boundary time links carry the baked-in -1
       // (det=-1); RECONSTRUCT_12 (the default) mis-rebuilds them, assuming
-      // det=+1. Same fix as the strange/light paths in
-      // gen_qcd_hasenbusch_tune_compact.cc (QUDA_FORCE_RECON_NO), ported here
-      // because compact_schur's plain QUDA-CG rungs never had it -- 16^3 is
-      // well-conditioned enough to tolerate the mis-reconstruction, 48^3 is not.
+      // det=+1. QUDA_FORCE_RECON_NO stores the full links, as on the strange
+      // and log-det paths; the error matters most for ill-conditioned solves.
       if (std::getenv("QUDA_FORCE_RECON_NO") != nullptr) {
         qp_mg.recon_sloppy = QUDA_RECONSTRUCT_NO;
       }
@@ -1271,7 +1250,7 @@ int main(int argc, char **argv) {
                      "a QUDA rung solver for gauge residency).\n";
         exit(1);
       }
-      // M3 routes (HASEN_GRID_MG_HEATBATH_RUNGS, HASEN_GRID_MIXED_CG_*): all null when unset.
+      // Grid-only routes (HASEN_GRID_MG_*, HASEN_GRID_MIXED_CG_*): all null when unset.
       RungSolverBase *ds_rung =
           GridMGRungSolver[k] ? static_cast<RungSolverBase *>(GridMGRungSolver[k].get())
                               : static_cast<RungSolverBase *>(GridMixedRungSolver[k].get());
@@ -1284,14 +1263,14 @@ int main(int argc, char **argv) {
                   : static_cast<OperatorFunction<LatticeFermion> &>(CG_action);
       if (ds_rung) {
         // HASEN_GRID_MG_RUNGS / HASEN_GRID_MIXED_CG_RUNGS: one rung solver for deriv + S
-        // (Mpc(DenOp)); heatbath = the M3 heatbath solver if listed, else plain CG_action.
+        // (Mpc(DenOp)); heatbath = the Grid heatbath rung solver if listed, else plain CG_action.
         RatioPF.emplace_back(
             std::make_unique<TwoFlavourSchurCloverRatioActionRungSolver<WilsonImplR, WCF>>(
                 *LightOps[k+1],  // NumOp = heavier mass
                 *LightOps[k],    // DenOp = lighter mass
                 *ds_rung, hb_solver));
       } else if (hb_rung) {
-        // Plain CG deriv / S (CG_deriv / CG_action, as the default), M3 heatbath solver.
+        // Plain CG deriv / S (CG_deriv / CG_action, as the default), Grid heatbath rung solver.
         RatioPF.emplace_back(
             std::make_unique<TwoFlavourSchurCloverRatioActionHeatbathRung<WilsonImplR, WCF>>(
                 *LightOps[k+1],  // NumOp = heavier mass
@@ -1348,8 +1327,8 @@ int main(int argc, char **argv) {
   std::cout << GridLogMessage << "Built " << n_pf << " Schur ratio PF levels." << std::endl;
 
   // Schur tail: det(Schur(ladder.back()))^2 as a single EO-Schur monomial, capping the chain.
-  // Default = mixed-precision Grid MD force (SP inner + DP reliable), mirroring the 2+1
-  // driver's LightSchurPF.  HASEN_QUDA_CG_TAIL=1 swaps both tail solves (deriv at
+  // Default = mixed-precision Grid MD force (SP inner + DP reliable).
+  // HASEN_QUDA_CG_TAIL=1 swaps both tail solves (deriv at
   // cg_tol_drv, action at cg_tol_act) to plain QUDA CG — the same QudaCGSchurSolver the
   // ratio rungs use.  The tail heatbath is an application (phi = Mpc^dag eta, no solve),
   // so it has no QUDA variant and stays identical across the two paths.
@@ -1431,11 +1410,10 @@ int main(int argc, char **argv) {
   // pseudofermion on the ODD checkerboard (the default MP action, det S_oo = det M / det M_ee) it
   // is -ln|det(M_ee)|; with the pseudofermion on the EVEN checkerboard (STRANGE_EVEN, or the QUDA
   // force path QUDA_FORCE, det S_ee = det M / det M_oo) it is -ln|det(M_oo)|. With clover
-  // det M_ee != det M_oo, so this pairing is physics, not convention: the hybrid ran the even
-  // pseudofermion with the even log-det from 2026-06-24 to 2026-10-02 and sampled
-  // |det M| det M_ee / det M_oo (__docs/2026_10_02_strange_logdet_parity_mismatch.md, L189).
+  // det M_ee != det M_oo, so this pairing is physics, not convention: an even pseudofermion
+  // paired with the even log-det samples |det M| det M_ee / det M_oo instead of |det M|.
   // The block follows the pseudofermion automatically. HASEN_GRID_STRANGE_LOGDET_ODD=1|0 forces
-  // it (0 with an even pseudofermion reproduces the old mis-paired action, for comparison runs
+  // it (0 with an even pseudofermion gives that mis-paired action, for comparison runs
   // only, and says so loudly).
   const bool strange_even_pf = [] {
     if (std::getenv("STRANGE_EVEN") != nullptr) return true;
@@ -1460,7 +1438,7 @@ int main(int argc, char **argv) {
     std::cout << GridLogMessage
               << "[StrangeLogDet] WARNING: HASEN_GRID_STRANGE_LOGDET_ODD overrides the pairing:"
               << " this run samples |det M| times det M_ee / det M_oo (or its inverse) at the"
-              << " strange mass, NOT the target ensemble (L189). Comparison runs only." << std::endl;
+              << " strange mass, NOT the target ensemble. Comparison runs only." << std::endl;
   StrangeLogDet.is_smeared = true;
   Action<LatticeGaugeField> *StrangeLogDetPtr = &StrangeLogDet;
 #ifdef GRID_HAVE_QUDA
@@ -1473,7 +1451,7 @@ int main(int argc, char **argv) {
     qp_sld.use_multigrid = false;
     if (std::getenv("QUDA_FORCE_RECON_NO") != nullptr)
       qp_sld.recon_sloppy = QUDA_RECONSTRUCT_NO;
-    // Same block as the Grid action above (L189): the QUDA kernel traces on the parity opposite
+    // Same block as the Grid action above: the QUDA kernel traces on the parity opposite
     // to its matpc, so the class picks EVEN_EVEN_ASYMMETRIC for the M_oo block.
     StrangeLogDetQuda = std::make_unique<
         QCDLogDetCompactCloverEOQudaForceAction<WilsonImplR>>(StrangeOp, 1, qp_sld,
@@ -1488,18 +1466,17 @@ int main(int argc, char **argv) {
 
   // Strange RHMC. Bounds and degree matched to Chroma's rat_3strange monomial.
   // Env-overridable for spectra where lo=1e-4 sits below lambda_min (phantom poles
-  // that QUDA's multishift cannot invert); e.g. 48^3 b6.3 needs RAT_LO~0.4 RAT_HI~35.
-  // CORRECTION 2026-10-05 (L191): 0.4 came from THIN links; the smeared-link strange spectrum at
-  // 48^3 b6.3 reaches lambda_min ~3e-3, so 0.4 left the action and force approximations wrong
-  // on the lowest modes. The launchers use RAT_LO 7e-4 (Chroma's); RAT_BOUNDS_CHECK_FREQ checks it.
+  // that QUDA's multishift cannot invert). The interval must cover the spectrum of the
+  // smeared-link operator the action uses: a lower bound above its lambda_min leaves the action
+  // and force approximations wrong on the lowest modes. RAT_BOUNDS_CHECK_FREQ checks it.
   const RealD rat_lo = TXQCDProduction::detail::env_real("RAT_LO", 1e-4);
   const RealD rat_hi = TXQCDProduction::detail::env_real("RAT_HI", 100.0);
   int rat_degree = 20;
   if (const char *rd = std::getenv("RAT_DEGREE"); rd && *rd) rat_degree = std::atoi(rd);
   std::cout << GridLogMessage << "Strange rational: lo=" << rat_lo << " hi=" << rat_hi
             << " degree=" << rat_degree << std::endl;
-  // Force (MD) approximation and run-time bounds check (2026-10-05, L191; carried
-  // OneFlavourSchurCloverRationalAction.h, OneFlavourSchurRationalExtras). Unset = the behaviour
+  // Force (MD) approximation and run-time bounds check
+  // (OneFlavourSchurCloverRationalAction.h, OneFlavourSchurRationalExtras). Unset = the behaviour
   // before, bit for bit: the force x^(-1/2) at RAT_DEGREE and TUNE_CG_TOL_STRANGE, no check.
   //   RAT_DEGREE_MD           degree of the force x^(-1/2) (default RAT_DEGREE); x^(+-1/4) for
   //                           S and the heatbath keep RAT_DEGREE
@@ -1510,7 +1487,7 @@ int main(int argc, char **argv) {
   //                           approximation's own Remez error (default 1e-6)
   //   RAT_BOUNDS_CHECK_ABORT  0 = WARNING line and continue (default), 1 = abort
   // The OneFlavourRationalParams slots mdtolerance (1e-6), BoundsCheckFreq (100) and
-  // BoundsCheckTol (1e-4) below are not read by the carried actions; their values are unchanged.
+  // BoundsCheckTol (1e-4) below are not read by these actions; their values are unchanged.
   const int rat_degree_md = TXQCDProduction::detail::env_int("RAT_DEGREE_MD", rat_degree);
   const RealD cg_tol_strange_md =
       TXQCDProduction::detail::env_real("TUNE_CG_TOL_STRANGE_MD", cg_tol_strange);
@@ -1544,11 +1521,11 @@ int main(int argc, char **argv) {
   strange_x.bounds_check_tol = rat_bc_tol;
   strange_x.bounds_check_abort = rat_bc_abort;
 #else
-  // Grid-TXQCD fork copies of the strange action headers: one degree and tolerance, no check.
+  // Strange action headers without HASEN_STRANGE_RATIONAL_EXTRAS: one degree and tolerance, no check.
   if (rat_degree_md != rat_degree || cg_tol_strange_md != cg_tol_strange || rat_bc_freq != 0) {
-    std::cerr << "RAT_DEGREE_MD, TUNE_CG_TOL_STRANGE_MD and RAT_BOUNDS_CHECK_FREQ need the carried"
-              << " strange action headers (include/, build_driver_stock.sh); this build uses the"
-              << " fork's.\n";
+    std::cerr << "RAT_DEGREE_MD, TUNE_CG_TOL_STRANGE_MD and RAT_BOUNDS_CHECK_FREQ need the"
+              << " strange action headers that define HASEN_STRANGE_RATIONAL_EXTRAS; this build's do"
+              << " not.\n";
     exit(1);
   }
 #endif
@@ -1579,22 +1556,15 @@ int main(int argc, char **argv) {
     qp.tol = cg_tol_strange; qp.max_iter = cg_max;
     qp.gamma_basis = QUDA_DEGRAND_ROSSI_GAMMA_BASIS;
     // QUDA_FORCE_SLOPPY_DP=1 → run the strange multishift force solve fully DOUBLE
-    // (default cuda_prec_sloppy=SINGLE).  IMPORTANT: this does NOT fix the 48^3 b6.3
-    // wrong-force bug.  Test 4 (job 54678995) ran with this flag ON and the QUDA
-    // multishift still diverged ("too many true residual norm increases" → wrong
-    // force ‖F‖avg 18 / max 1857) even in full double.  So the 48^3 QUDA-strange
-    // failure is precision-INDEPENDENT (pure-Grid converges with the SAME shifts);
-    // the cause is in the QUDA operator/shift setup (kappa-form normalization of the
-    // Remez shifts / matpc), not sloppy precision.  See
-    // __docs/2026_6_19_quda_single_precision_issues_multishift_cg_strange.md.
+    // (default cuda_prec_sloppy=SINGLE), to rule sloppy precision in or out as the cause
+    // of a multishift failure.
     if (std::getenv("QUDA_FORCE_SLOPPY_DP") != nullptr)
       qp.cuda_prec_sloppy = QUDA_DOUBLE_PRECISION;
-    // QUDA_FORCE_RECON_NO=1 → reconstruct_sloppy = NO (full links). REQUIRED at
-    // 48^3: the antiperiodic-t phase is baked in by negating the last-timeslice
+    // QUDA_FORCE_RECON_NO=1 → reconstruct_sloppy = NO (full links). Needed with
+    // antiperiodic t: the phase is baked in by negating the last-timeslice
     // time links (det=-1, not SU(3)); RECONSTRUCT_12 (the default) mis-rebuilds
     // the 3rd row of those links (it assumes det=+1), corrupting the sloppy
-    // solve. Ported from gen_qcd_hasenbusch_tune_compact.cc (memory
-    // quda-strange-recon-fix) -- this driver's strange QUDA path never had it.
+    // solve.
     if (std::getenv("QUDA_FORCE_RECON_NO") != nullptr)
       qp.recon_sloppy = QUDA_RECONSTRUCT_NO;
     StrangeQuda = std::make_unique<
@@ -1638,8 +1608,7 @@ int main(int argc, char **argv) {
   // with (embedded in each config's .lime XML) -- cl21 48^3 b6.3:
   // 0.84570646270714; cl3 16^3 b6.1: 0.832605301399891.  U0 must be set per
   // ensemble: a mismatch leaves the imported config off-shell and the gauge
-  // relaxation drift drives the near-critical light sector singular
-  // (tau~=0.15 blow-up, root-caused 2026-07-07, confirmed job 55645079).
+  // relaxation drift drives the near-critical light sector singular.
   // NOTE this local default (1.0) shadows params.h's u0 default (0.8326) --
   // never rely on either; scripts set U0 explicitly.
   const RealD u0_ens = TXQCDProduction::detail::env_real("U0", 1.0);
@@ -1667,7 +1636,7 @@ int main(int argc, char **argv) {
   // Two knob families, exactly one per run.  Both present = exit(1), even when
   // the legacy one only carries its default value: a knob silently ignored at
   // its default is how a log stops being the ground truth of what ran.
-  //   new (2026-10-13): HASEN_LEVEL_LIGHT / _STRANGE / _TAIL / _GAUGE in 0..3
+  //   new:    HASEN_LEVEL_LIGHT / _STRANGE / _TAIL / _GAUGE in 0..3
   //           (0 = root, fewest steps; all four required once any is set),
   //           HASEN_LEVEL_MULT_1/2/3 >= 1 (default 1; one given for an unused
   //           level is an error, never ignored); used levels contiguous from 0.
@@ -1700,8 +1669,7 @@ int main(int argc, char **argv) {
   // below is: a level holding BOTH light and strange uses the 2-level order
   // (strange, strange log-det, light log-det, all rungs, tail); any other level
   // is light block (light log-det, strange log-det, un-routed rungs), routed
-  // rungs, tail, strange; the gauge action always last.  Gated bit-exact at
-  // 16^3 against both legacy layouts (perlmutter/gate16_levels_m9.sh).
+  // rungs, tail, strange; the gauge action always last.
   // Changing this order changes the noise draws, not just the roundoff.
   //
   // Correctness: each action term is in exactly one level; the Metropolis test
@@ -1713,13 +1681,9 @@ int main(int argc, char **argv) {
   // at the same field, i.e. within one level's force call -- a monomial on a
   // level of its own pays its own pullback and imports.  The [Levels] banner
   // prints the force-call and smeared-monomial counts per level for that.
-  // History: the 2026-07-06 strange/light/gauge 3-level ran the light ladder 2x
-  // finer than strange (the recursion factor); the light sector is the
-  // expensive one and belongs on the root.  Nothing here forbids another order,
-  // the banner shows what was asked for.  See
-  // __docs/2026_7_6_integrator_step_accounting_summary.md,
-  // __docs/2026_7_11_three_level_integrator_plan.md,
-  // __docs/2026_08_10_integrator_factor_of_2_explained.md.
+  // The light sector is the expensive one and belongs on the root (a deeper
+  // level runs 2 x mult times its parent's steps).  Nothing here forbids another order,
+  // the banner shows what was asked for.
   constexpr int kMaxLevels = 4;
   auto env_present = [](const char *n) { const char *v = std::getenv(n); return v && *v; };
   const char *level_knobs[]  = {"HASEN_LEVEL_LIGHT", "HASEN_LEVEL_STRANGE", "HASEN_LEVEL_TAIL",
@@ -1771,7 +1735,7 @@ int main(int argc, char **argv) {
       lvl_mult[l] = std::atoi(std::getenv(n.c_str()));
     }
   } else {
-    // Legacy family, parsed exactly as before (2026-07-06 .. 2026-10-12 binaries).
+    // Legacy family, parsed exactly as before.
     if (const char *gm = std::getenv("GAUGE_INNER_MULT"); gm && *gm) gauge_mult = std::atoi(gm);
     const char *strange_level_env = std::getenv("HASEN_STRANGE_LEVEL");
     three_level = (strange_level_env && std::string(strange_level_env) == "middle");
@@ -1843,7 +1807,7 @@ int main(int argc, char **argv) {
   // HASEN_STRANGE_RUNGS puts a sharer and its donor on different integrator levels, the sharer
   // can solve at a gauge field the donor has not imported yet.  Still exact to tol (the outer
   // GCR runs on the sharer's own, current fp64 operator); only the preconditioner's fp32 fine
-  // operator lags, which can cost outer iterations.  Report it.  (The M3 Grid-MG HEATBATH
+  // operator lags, which can cost outer iterations.  Report it.  (The Grid-MG HEATBATH
   // solvers, HASEN_GRID_MG_HEATBATH_RUNGS, import the gauge themselves when the hierarchy does
   // not carry it, so their refresh never lags and never meets an un-gauged hierarchy.)
   if (GridMGH) {
@@ -1999,15 +1963,14 @@ int main(int argc, char **argv) {
   //   FORCES_SKIP_RUNGS=0,1   (skip near-critical end, keep tail in the output)
   // LightLogDet is NOT covered (use FORCES_SKIP_LIGHT); each PF rung index
   // matches the k in "PF<k>" printed in the log.
-  // FORCES_STIFFNESS=1 (2026-10-14): the stiffness screen (finite differences of
+  // FORCES_STIFFNESS=1: the stiffness screen (finite differences of
   // every force at displaced links, contracted with the forces and a momentum
   // draw) instead of this loop; its own comment block below, same FORCES_SAMPLES.
   // CAVEAT 1 (pRNG coupling): refresh() draws from ONE shared pRNG stream, in ref
   // order, ACROSS samples.  A skipped rung does not consume its draw, so every
   // level after it -- including the next SAMPLE's early levels -- sees different
-  // noise than in a full run.  Measured 2026-08-11 (base+G, seed 300): sample 0
-  // reproduced the full run bit-for-bit, samples 1-2 drifted ~2% on avg and ~5%
-  // on max.  Consequence: only compare scans that share the SAME skip set.  To
+  // noise than in a full run: sample 0 reproduces the full run, later samples
+  // do not.  Consequence: only compare scans that share the SAME skip set.  To
   // compare against an older ladder, re-run that ladder as a control INSIDE the
   // skipped scan rather than quoting its numbers from a full scan.
   // CAVEAT 2 (MG donor): do not skip the rung named by HASEN_MG_RUNG while any
@@ -2017,16 +1980,15 @@ int main(int argc, char **argv) {
     int nsamp = 1;
     if (const char *ns = std::getenv("FORCES_SAMPLES"); ns && *ns) nsamp = std::atoi(ns);
 
-    // ── Stiffness screen: FORCES_ONLY=1 FORCES_STIFFNESS=1 (2026-10-14) ──────────
+    // ── Stiffness screen: FORCES_ONLY=1 FORCES_STIFFNESS=1 ───────────────────────
     // What: at the imported configuration, the stiffness of every monomial (the
     // derivative of its force along a direction) from finite differences of the
     // force at displaced thin links, U' = exp(eps vhat) U, with the pseudofermions
     // held fixed, contracted with every stored force and with a momentum draw.
-    // Why: at TRAJL 1.0 the near-critical ratio rungs' integration error is set by
+    // Why: at long trajectories the near-critical ratio rungs' integration error is set by
     // their stiffness, not by their force, so the force norms above cannot rank
-    // ladders; the h^4 terms of dH are built from exactly these contractions
-    // (__docs/2026_10_14_notes_dh_force_stiffness.md, handoff
-    // 2026_10_14_handoff_stiffness_screen.md).  The trajectory's force-gradient
+    // ladders; the h^4 terms of dH are built from exactly these contractions.
+    // The trajectory's force-gradient
     // kick already evaluates each force at links displaced along the level force
     // (Integrator_algorithm.h FG_update_P); this does the same along chosen
     // directions, once, without a trajectory.
@@ -2067,7 +2029,7 @@ int main(int argc, char **argv) {
     // fingerprint), so a displaced field is always re-imported; the MG null space is
     // kept (a preconditioner only, the solve converges to its tolerance).  Linearity
     // and solver-floor: D2 and a second eps value show it; the FG kick's own
-    // displacement is (h^2/24)|F_level|_max ~ 2e-4 (inner, 48 steps) to 3e-3 (12 steps).
+    // displacement, (h^2/24)|F_level|_max, is the scale to compare eps with.
     // Knobs (all optional): FORCES_STIFF_DIRS csv of gauge,tail,strange,light,P, level
     //   names, each (default gauge,tail,strange,P; "none" = step 1-2 only); FORCES_STIFF_EPS csv
     //   (default 1e-3); FORCES_STIFF_ONESIDED=1; FORCES_STIFF_ACTIONS csv of the level
@@ -2075,10 +2037,9 @@ int main(int argc, char **argv) {
     //   still evaluated at U and used as F_b); FORCES_STIFF_GRAM=P|all|0 (default P).
     //   FORCES_SAMPLES applies (new momenta and noise per sample); FORCES_SKIP_* are refused.
     // Output: "FORCES_STIFF <kind> key=value ..." lines, kinds meta, refresh, force, P,
-    //   gram0, dir, stiff, gram, gaugecheck; 10 significant digits.  Table script:
-    //   5_studies/hasenbusch_tune/data_extraction_scripts/stiffness_screen_table.py.
+    //   gram0, dir, stiff, gram, gaugecheck; 10 significant digits.
     // Memory: nref stored forces + nref stored M_a vhat (while a Gram direction runs) + 7
-    // work fields (P, v, vhat, U+, U-, F+, F-, D2 share 8); 0.4 GB each at 48^3 on 16 ranks.
+    // work fields (P, v, vhat, U+, U-, F+, F-, D2 share 8), each a full gauge field.
     if (std::getenv("FORCES_STIFFNESS") != nullptr) {
       typedef LatticeGaugeField GF;
       for (const char *k : {"FORCES_SKIP_STRANGE", "FORCES_SKIP_GAUGE", "FORCES_SKIP_LIGHT",
@@ -2350,7 +2311,7 @@ int main(int argc, char **argv) {
     // would have.  A skipped run is then bit-identical to a full run on every
     // rung it DOES compute, for EVERY sample -- not just sample 0 -- so skipped
     // and full scans stay paired draw-for-draw.  Cost is one gaussian fill
-    // (~tens of ms) in place of a 10-90 s solve.
+    // in place of a heatbath solve.
     // Scope is deliberately limited to the rungs/tail skipped via the two NEW
     // knobs (FORCES_SKIP_RUNGS / FORCES_SKIP_TAIL), so every pre-existing env
     // combination -- FORCES_SKIP_LIGHT / _STRANGE / _GAUGE -- still reproduces
@@ -2381,7 +2342,7 @@ int main(int argc, char **argv) {
     // lifetime exactly as much as the deriv ones -- e.g. HASEN_MG_RUNG=0
     // HASEN_MG_SHARED_RUNGS=1,2 HASEN_MG_HEATBATH_RUNGS=0,1,2,3 would otherwise
     // free the donor after rung 2's last sample and leave rung 3's heatbath a
-    // dangling donor (the same null-handle abort seen 2026-07-09).
+    // dangling donor (a null-handle abort).
     std::set<int> mg_borrowers = mg_shared_rungs;
     mg_borrowers.insert(mg_heatbath_rungs.begin(), mg_heatbath_rungs.end());
     const bool have_shared = !mg_borrowers.empty() && !mg_rungs.empty();
@@ -2399,13 +2360,12 @@ int main(int argc, char **argv) {
     // we release them here to keep peak GPU memory bounded.  EXCEPTION: the MG
     // donor, if a live sharee still borrows its handle (FORCES_SKIP_RUNGS=0
     // with HASEN_MG_SHARED_RUNGS=1,2 is exactly this case) -- freeing it here
-    // would leave the sharee a dangling donor (null-handle assert, 2026-07-09).
+    // would leave the sharee a dangling donor (null-handle assert).
     // The in-loop path frees it after the last live sharee instead.
     // HARD ERROR: skipping the MG donor while a sharee still runs cannot work.
     // The donor's MG subspace is BUILT lazily, by the donor's own first solve --
     // so a skipped donor never builds it and the sharee hits
-    // "shared-MG solve before donor built its MG" (QudaMGSchurSolver.h:114,
-    // reproduced 2026-08-11 with FORCES_SKIP_RUNGS=0 + HASEN_MG_SHARED_RUNGS=1,2).
+    // "shared-MG solve before donor built its MG" (QudaMGSchurSolver.h).
     // Retaining the donor's solver object does NOT help; only running it does.
     // Fail here with the fix spelled out rather than mid-run with a raw assert.
     if (have_shared && skip_rungs.count(donor_rung) && last_live_sharee >= 0) {
@@ -2486,8 +2446,8 @@ int main(int argc, char **argv) {
         // copies, and for MG the coarse-grid + null-vector state) can be freed
         // immediately rather than held for the rest of the program. This caps
         // peak GPU memory at ~1 QUDA-routed rung's worth instead of accumulating
-        // one per rung -- avoids the OOM seen routing all 4 rungs through
-        // QUDA/MG simultaneously at 48^3. Real HMC trajectories must NOT do
+        // one per rung, which can run out of device memory when every rung is
+        // QUDA/MG-routed. Real HMC trajectories must NOT do
         // this (they reuse the same solver every MD step, which is the whole
         // point of amortizing MG's setup cost) -- this code path only runs
         // inside the FORCES_ONLY block, never in the trajectory/integrator path.
@@ -2503,7 +2463,7 @@ int main(int argc, char **argv) {
           // donor solver must outlive the highest-index sharee's final
           // sample -- freeing it after its OWN last sample (the pre-shared
           // behavior) left later sharees a dangling donor (null-handle
-          // assert, 2026-07-09).  Defer the donor's free to the last
+          // assert).  Defer the donor's free to the last
           // sharee; everything else frees as before.  No memory-cap change:
           // the donor is alive through every earlier sweep regardless.
           // have_shared / donor_rung / last_live_sharee are computed once before
@@ -2535,8 +2495,7 @@ int main(int argc, char **argv) {
   // ── HMC ──────────────────────────────────────────────────────────────────
   // INTEGRATOR env var: "MinimumNorm2" (default, 2nd order) or "ForceGradient"
   // (4th order -- the equivalent of Chroma's LCM_STS_FORCE_GRAD, tolerating
-  // ~2-3x larger steps at the same acceptance).  Same convention as
-  // gen_qcd_cfgs_2plus1.cc.
+  // larger steps at the same acceptance).
   std::string integrator_name = "MinimumNorm2";
   if (const char *env = std::getenv("INTEGRATOR"); env && *env)
     integrator_name = env;
@@ -2550,7 +2509,7 @@ int main(int argc, char **argv) {
   // NoMetropolisUntil: default 0 (chroma-style Metropolis-from-trajectory-0);
   // override via NO_METROP env var to skip accept/reject for the first N
   // trajectories -- useful for inspecting raw dH/force behaviour without the
-  // gauge reverting on a reject (same convention as gen_qcd_cfgs_2plus1.cc).
+  // gauge reverting on a reject.
   int no_metrop = 0;
   if (const char *nm = std::getenv("NO_METROP"); nm && *nm) no_metrop = std::atoi(nm);
   std::cout << GridLogMessage << "NoMetropolisUntil=" << no_metrop << std::endl;
@@ -2582,8 +2541,7 @@ int main(int argc, char **argv) {
   // log before the "Written ILDG Configuration" lines.
   if (Ckpt) Obs.push_back(Ckpt.get());
 
-  // Branch on integrator.  Both types compiled, chosen at runtime (mirrors
-  // gen_qcd_cfgs_2plus1.cc).
+  // Branch on integrator.  Both types compiled, chosen at runtime.
   //
   // HASEN_GRID_REVERSIBILITY=1 (src/hmc_reversibility.h; validation runs only): the trajectory
   // loop runs forward, flips the momenta, runs back with the same pseudofermions, prints a

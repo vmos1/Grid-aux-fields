@@ -1,7 +1,7 @@
-// test_fast_import.cc  (pure-Grid HMC, C2 acceptance test)
+// test_fast_import.cc  (acceptance test of the fast gauge import)
 //
-// Standalone check of src/gauge_import/fast_import.h against the stock
-// CompactWilsonCloverFermion::ImportGauge, before any HMC run. On the 16^3 cl3 config, stout-smeared
+// Standalone check of hasen/fast_import.h against the stock
+// CompactWilsonCloverFermion::ImportGauge, before any HMC run. On the --cfg configuration, stout-smeared
 // exactly as the driver does, with the driver's compact clover operators (antiperiodic T, cF = 1),
 // fp64 at --mass and --mass2 and fp32 at --mass (U precision-changed per direction as the driver's
 // strange MP action does):
@@ -11,7 +11,7 @@
 //      runs, and every field is compared with the reference: max |diff| over all real words and
 //      rel = |diff| / |ref|. Cases: (share 0, gpu 0) = the phase-by-phase reproduction; share 1 on
 //      a cold cache (miss), again (hit), and a second fp64 operator at --mass2 fed from the first
-//      one's cache (hit across masses: the C2b situation); then gpu 1 with share 0 and 1. Expect 0
+//      one's cache (hit across masses, as in a Hasenbusch ladder); then gpu 1 with share 0 and 1. Expect 0
 //      on every field without gpu, and 0 on the 6 non-inverse fields with gpu.
 //   2. INVERSION QUALITY (gpu cases). Per site and 6x6 block: max |entry diff| and relative
 //      Frobenius norm |inv_gpu - inv_eigen|_F / |inv_eigen|_F against the stock Eigen inverse, the
@@ -21,14 +21,14 @@
 //      stock phase breakdown) and of the fast path per combination with phase timers
 //      (HASEN_GRID_IMPORT_TIMERS-style "ImportTimer" lines); "miss" alternates two gauge fields so
 //      every call recomputes the field strength.
-//   4. (force work plan 12-03) HASEN_GRID_FS_STENCIL's field strength vs WilsonLoops::FieldStrength,
+//   4. HASEN_GRID_FS_STENCIL's field strength vs WilsonLoops::FieldStrength,
 //      HASEN_GRID_FAST_LINKS's doubled links vs the stock ones and its whole-field fp32 copy vs the
 //      per-direction one, with timings (lines FSSTENCIL, FASTLINKS, TOSINGLE).
 // PASS: exact cases max |diff| == 0 on all 15 fields; gpu cases 0 on the 9 non-inverse fields and
 // inverse rel <= 1e-13 (fp64) / 1e-6 (fp32, both round the fp64 inverse to fp32); section 4 as
 // stated there.
 //
-// Usage (inside an allocation, 4 GPUs, one rank per GPU; run_test_grid_mg.sh with BIN= works):
+// Usage (4 GPUs, one rank per GPU):
 //   test_fast_import --grid 16.16.16.48 --mpi 1.1.2.2 [--cfg <lime>] [--mass -0.245]
 //                    [--mass2 -0.2] [--csw 1.24930970916466] [--stout-rho 0.125]
 //                    [--stout-nsmear 1] [--reps 5]
@@ -36,7 +36,7 @@
 #include <Grid/Grid.h>
 #include <Grid/parallelIO/IldgIO.h>
 
-#include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>  // not used; build_test_fused_clover.sh checks it compiled
+#include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>  // not used here
 #include <Grid/qcd/action/pseudofermion/hasen/fast_import.h>
 
 #include <cmath>
@@ -106,8 +106,8 @@ Cmp compare(const F &a, const F &ref)
 // The 15 fields an import writes, as a copy.
 template <class Op>
 struct Snapshot {
-  // The operator's fields are references since the shared-operator-fields change (they
-  // point at owned or shared storage), so the copies take the type behind the reference.
+  // The operator's fields are references (they point at owned or shared storage,
+  // SharedOperatorFields.h), so the copies take the type behind the reference.
   typename std::remove_reference<decltype(Op::Umu)>::type Umu, UmuEven, UmuOdd;
   typename std::remove_reference<decltype(Op::Diagonal)>::type D, De, Do, Di, Die, Dio;
   typename std::remove_reference<decltype(Op::Triangle)>::type T, Te, To, Ti, Tie, Tio;
@@ -240,7 +240,7 @@ void inverse_quality(const char *label, Op &op, const Snapshot<Op> &r, bool boss
               << " lambda_min=" << -neg_min_lmin << " lambda_max=" << max_lmax << std::endl;
 }
 
-// ---- force work plan 12-03: field strength through the padded stencil (HASEN_GRID_FS_STENCIL) ----
+// ---- field strength through the padded stencil (HASEN_GRID_FS_STENCIL) ----
 template <class Impl>
 void stock_field_strength(typename Impl::GaugeLinkField *F[6], const typename Impl::GaugeField &U)
 {
@@ -289,7 +289,7 @@ bool fs_stencil_case(const char *label, const typename Impl::GaugeField &U, doub
   return ok;
 }
 
-// ---- force work plan 12-03: doubled-link store with cached coordinates (HASEN_GRID_FAST_LINKS) ----
+// ---- doubled-link store with cached coordinates (HASEN_GRID_FAST_LINKS) ----
 template <class Impl, class Op, class GF>
 bool fast_links_case(const char *label, Op &op, const GF &U, const Snapshot<Op> &r, int reps, bool boss)
 {
@@ -319,7 +319,7 @@ bool fast_links_case(const char *label, Op &op, const GF &U, const Snapshot<Op> 
   return ok;
 }
 
-// ---- force work plan 12-03: compact clover term in one kernel (HASEN_GRID_FUSED_CLOVER_BUILD) ----
+// ---- compact clover term in one kernel (HASEN_GRID_FUSED_CLOVER_BUILD) ----
 template <class Impl, class Op, class GF>
 bool fused_clover_case(const char *label, Op &op, const GF &U, const Snapshot<Op> &r, int reps, bool boss)
 {
@@ -561,7 +561,8 @@ int main(int argc, char **argv)
       exact_case(mn == 0.0 && ri <= tol_inv_d, "D_thin_share1_gpu1 noninv exact, inverse roundoff");
     }
 
-    // ---- 4. force work plan 12-03 (run before the timing section, which re-imports) ----
+    // ---- 4. padded field strength, fast links, fp32 copy, fused clover build (run before the
+    // timing section, which re-imports) ----
     //   FS stencil: the six field-strength fields, padded stencil vs WilsonLoops::FieldStrength,
     //     smeared and thin fp64 links and smeared fp32 links. PASS: rel <= 1e-14 (fp64), 1e-6
     //     (fp32); expected exact.

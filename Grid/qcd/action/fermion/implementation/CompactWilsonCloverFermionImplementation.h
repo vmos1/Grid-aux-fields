@@ -281,6 +281,10 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField& force, 
 // irrelevant here and no ConvertLayout is needed.  Bit-identical to the
 // non-compact operator.  (The local gauge-link vector is named `Ulinks` to
 // avoid shadowing the `U` fermion-field argument.)
+// The temporal-plane test (nu == 4 || mu == 4) is copied from MDeriv and is
+// never true for mu, nu in 0..3, so csw_r multiplies every plane, including the
+// XT, YT, ZT planes that the clover term builds with csw_t: the force is
+// correct only for csw_r == csw_t.
 template<class Impl, class CloverHelpers>
 void CompactWilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField& mat, const FermionField& U, const FermionField& V, int dag) {
   GRID_ASSERT(!fixedBoundaries); // TODO check for changes required for open bc
@@ -331,7 +335,8 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField& mat, 
 }
 
 // Clover-diagonal force on the even sublattice.  Identical to MooDeriv above
-// except the inputs are even-parity (mirrors WilsonCloverFermion::MeeDeriv).
+// except the inputs are even-parity (mirrors WilsonCloverFermion::MeeDeriv);
+// the same csw_r-on-every-plane factor, correct only for csw_r == csw_t.
 template<class Impl, class CloverHelpers>
 void CompactWilsonCloverFermion<Impl, CloverHelpers>::MeeDeriv(GaugeField& mat, const FermionField& U, const FermionField& V, int dag) {
   GRID_ASSERT(!fixedBoundaries); // TODO check for changes required for open bc
