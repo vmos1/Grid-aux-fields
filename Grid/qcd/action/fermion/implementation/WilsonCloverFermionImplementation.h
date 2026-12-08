@@ -243,7 +243,6 @@ void WilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField &force, const F
 {
   conformable(X.Grid(), Y.Grid());
   conformable(X.Grid(), force.Grid());
-  GaugeLinkField force_mu(force.Grid()), lambda(force.Grid());
   GaugeField clover_force(force.Grid());
   PropagatorField Lambda(force.Grid());
 
@@ -266,55 +265,9 @@ void WilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField &force, const F
   Impl::outerProductImpl(Lambda, X, Y);
   //std::cout << "Lambda:" << Lambda << std::endl;
 
-  Gamma::Algebra sigma[] = {
-      Gamma::Algebra::SigmaXY,
-      Gamma::Algebra::SigmaXZ,
-      Gamma::Algebra::SigmaXT,
-      Gamma::Algebra::MinusSigmaXY,
-      Gamma::Algebra::SigmaYZ,
-      Gamma::Algebra::SigmaYT,
-      Gamma::Algebra::MinusSigmaXZ,
-      Gamma::Algebra::MinusSigmaYZ,
-      Gamma::Algebra::SigmaZT,
-      Gamma::Algebra::MinusSigmaXT,
-      Gamma::Algebra::MinusSigmaYT,
-      Gamma::Algebra::MinusSigmaZT};
-
-  /*
-    sigma_{\mu \nu}=
-    | 0         sigma[0]  sigma[1]  sigma[2] |
-    | sigma[3]    0       sigma[4]  sigma[5] |
-    | sigma[6]  sigma[7]     0      sigma[8] |
-    | sigma[9]  sigma[10] sigma[11]   0      |
-  */
-
-  int count = 0;
-  clover_force = Zero();
-  for (int mu = 0; mu < 4; mu++)
-  {
-    force_mu = Zero();
-    for (int nu = 0; nu < 4; nu++)
-    {
-      if (mu == nu)
-      continue;
-
-      RealD factor;
-      if (nu == 4 || mu == 4)
-      {
-        factor = 2.0 * csw_t;
-      }
-      else
-      {
-        factor = 2.0 * csw_r;
-      }
-      PropagatorField Slambda = Gamma(sigma[count]) * Lambda; // sigma checked
-      Impl::TraceSpinImpl(lambda, Slambda);                   // traceSpin ok
-      force_mu -= factor*CloverHelpers::Cmunu(U, lambda, mu, nu);                   // checked
-      count++;
-    }
-
-    pokeLorentz(clover_force, U[mu] * force_mu, mu);
-  }
+  // The clover-term derivative (WilsonCloverHelpers::CloverDeriv, which notes that csw_t
+  // is not applied to the temporal planes).
+  Helpers::template CloverDeriv<CloverHelpers>(*this, clover_force, U, Lambda, csw_r, csw_t);
   //clover_force *= csw;
   force += clover_force;
 }
@@ -322,67 +275,12 @@ void WilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField &force, const F
 template<class Impl, class CloverHelpers>
 void WilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField &mat, const FermionField &X, const FermionField &Y, int dag)
 {
-  // The clover part of MDeriv restricted to odd sites. Its temporal-plane test
-  // (nu == 4 || mu == 4) is copied from MDeriv and is never true for mu, nu in
-  // 0..3, so csw_r multiplies every plane, including the XT, YT, ZT planes that
-  // the clover term builds with csw_t: correct only for csw_r == csw_t.
+  // The clover part of MDeriv restricted to odd sites (WilsonCloverHelpers::CloverDerivCb).
+  // Like MDeriv it applies csw_r on every plane, including the XT, YT, ZT planes that the
+  // clover term builds with csw_t: correct only for csw_r == csw_t.
   GRID_ASSERT(X.Checkerboard() == Odd);
   GRID_ASSERT(Y.Checkerboard() == Odd);
-
-  FermionField Xf(this->GaugeGrid()), Yf(this->GaugeGrid());
-  Xf = Zero(); Yf = Zero();
-  setCheckerboard(Xf, X);
-  setCheckerboard(Yf, Y);
-
-  GaugeLinkField force_mu(mat.Grid()), lambda(mat.Grid());
-  PropagatorField Lambda(mat.Grid());
-
-  std::vector<GaugeLinkField> U(Nd, mat.Grid());
-  Impl::extractLinkField(U, this->Umu);
-
-  Impl::outerProductImpl(Lambda, Xf, Yf);
-
-  Gamma::Algebra sigma[] = {
-      Gamma::Algebra::SigmaXY,
-      Gamma::Algebra::SigmaXZ,
-      Gamma::Algebra::SigmaXT,
-      Gamma::Algebra::MinusSigmaXY,
-      Gamma::Algebra::SigmaYZ,
-      Gamma::Algebra::SigmaYT,
-      Gamma::Algebra::MinusSigmaXZ,
-      Gamma::Algebra::MinusSigmaYZ,
-      Gamma::Algebra::SigmaZT,
-      Gamma::Algebra::MinusSigmaXT,
-      Gamma::Algebra::MinusSigmaYT,
-      Gamma::Algebra::MinusSigmaZT};
-
-  int count = 0;
-  mat = Zero();
-  for (int mu = 0; mu < 4; mu++)
-  {
-    force_mu = Zero();
-    for (int nu = 0; nu < 4; nu++)
-    {
-      if (mu == nu)
-      continue;
-
-      RealD factor;
-      if (nu == 4 || mu == 4)
-      {
-        factor = 2.0 * csw_t;
-      }
-      else
-      {
-        factor = 2.0 * csw_r;
-      }
-      PropagatorField Slambda = Gamma(sigma[count]) * Lambda;
-      Impl::TraceSpinImpl(lambda, Slambda);
-      force_mu -= factor*CloverHelpers::Cmunu(U, lambda, mu, nu);
-      count++;
-    }
-
-    pokeLorentz(mat, U[mu] * force_mu, mu);
-  }
+  Helpers::template CloverDerivCb<CloverHelpers>(*this, mat, this->Umu, X, Y, csw_r, csw_t);
 }
 
 template<class Impl, class CloverHelpers>
@@ -392,61 +290,7 @@ void WilsonCloverFermion<Impl, CloverHelpers>::MeeDeriv(GaugeField &mat, const F
   // correct only for csw_r == csw_t.
   GRID_ASSERT(X.Checkerboard() == Even);
   GRID_ASSERT(Y.Checkerboard() == Even);
-
-  FermionField Xf(this->GaugeGrid()), Yf(this->GaugeGrid());
-  Xf = Zero(); Yf = Zero();
-  setCheckerboard(Xf, X);
-  setCheckerboard(Yf, Y);
-
-  GaugeLinkField force_mu(mat.Grid()), lambda(mat.Grid());
-  PropagatorField Lambda(mat.Grid());
-
-  std::vector<GaugeLinkField> U(Nd, mat.Grid());
-  Impl::extractLinkField(U, this->Umu);
-
-  Impl::outerProductImpl(Lambda, Xf, Yf);
-
-  Gamma::Algebra sigma[] = {
-      Gamma::Algebra::SigmaXY,
-      Gamma::Algebra::SigmaXZ,
-      Gamma::Algebra::SigmaXT,
-      Gamma::Algebra::MinusSigmaXY,
-      Gamma::Algebra::SigmaYZ,
-      Gamma::Algebra::SigmaYT,
-      Gamma::Algebra::MinusSigmaXZ,
-      Gamma::Algebra::MinusSigmaYZ,
-      Gamma::Algebra::SigmaZT,
-      Gamma::Algebra::MinusSigmaXT,
-      Gamma::Algebra::MinusSigmaYT,
-      Gamma::Algebra::MinusSigmaZT};
-
-  int count = 0;
-  mat = Zero();
-  for (int mu = 0; mu < 4; mu++)
-  {
-    force_mu = Zero();
-    for (int nu = 0; nu < 4; nu++)
-    {
-      if (mu == nu)
-      continue;
-
-      RealD factor;
-      if (nu == 4 || mu == 4)
-      {
-        factor = 2.0 * csw_t;
-      }
-      else
-      {
-        factor = 2.0 * csw_r;
-      }
-      PropagatorField Slambda = Gamma(sigma[count]) * Lambda;
-      Impl::TraceSpinImpl(lambda, Slambda);
-      force_mu -= factor*CloverHelpers::Cmunu(U, lambda, mu, nu);
-      count++;
-    }
-
-    pokeLorentz(mat, U[mu] * force_mu, mu);
-  }
+  Helpers::template CloverDerivCb<CloverHelpers>(*this, mat, this->Umu, X, Y, csw_r, csw_t);
 }
 
 NAMESPACE_END(Grid);

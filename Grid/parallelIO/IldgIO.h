@@ -431,6 +431,7 @@ class GridLimeWriter : public BinaryIO
     ////////////////////////////////////////////////////////////////////
     
     GridBase *grid = field.Grid();
+    GRID_ASSERT(boss_node == field.Grid()->IsBoss() );
 
     FieldNormMetaData FNMD; FNMD.norm2 = norm2(field);
 
@@ -455,7 +456,7 @@ class GridLimeWriter : public BinaryIO
     ////////////////////////////////////////////////
     uint64_t offset1;
     if ( boss_node ) {
-      offset1 = ftello(File);
+      offset1 = ftello(File);    
     }
     grid->Broadcast(0,(void *)&offset1,sizeof(offset1));
 

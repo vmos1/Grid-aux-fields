@@ -261,33 +261,42 @@ inline auto norm2(const LatticeTrinaryExpression<Op,T1,T2,T3> & expr)      ->Rea
 
 
 //The global maximum of the site norm2
+//
+// The maximum over the SIMD lanes of each outer site is taken on the device, then the maximum
+// of those oSites values on the host, then GlobalMax: one value per outer site crosses to the
+// host instead of the whole norm field, and there is no per-site coordinate arithmetic. A
+// maximum does not depend on the order of comparison, so for finite norms the result is the
+// same as a site-by-site loop. The two buffers persist, grown to the largest field seen.
 template<class vobj> inline RealD maxLocalNorm2(const Lattice<vobj> &arg)
 {
   typedef typename vobj::tensor_reduced vscalar;  //iScalar<iScalar<.... <vPODtype> > >
-  typedef typename vscalar::scalar_object  scalar;   //iScalar<iScalar<.... <PODtype> > >
 
   Lattice<vscalar> inner = localNorm2(arg);
 
-  auto grid = arg.Grid();
+  GridBase *grid = arg.Grid();
+  const uint64_t osites = grid->oSites();
+  const int Nsimd = vscalar::Nsimd();
 
-  RealD max;
+  static deviceVector<RealD> dmax;
+  static std::vector<RealD> hmax;
+  if (dmax.size() < osites) dmax.resize(osites);
+  if (hmax.size() < osites) hmax.resize(osites);
+  RealD *dmax_p = &dmax[0];
   {
-    // One host view for the whole loop. peekLocalSite on the Lattice opens and closes a view
-    // per site, and for a field with a device copy each such pair removes the entry from the
-    // memory manager's LRU list and puts it back.
-    autoView(inner_v,inner,CpuRead);
-    for(int l=0;l<grid->lSites();l++){
-      Coordinate coor;
-      scalar val;
-      RealD r;
-      grid->LocalIndexToLocalCoor(l,coor);
-      peekLocalSite(val,inner_v,coor);
-      r=real(TensorRemove(val));
-      if( (l==0) || (r>max)){
-	max=r;
+    autoView(inner_v, inner, AcceleratorRead);
+    accelerator_for(ss, osites, 1, {
+      RealD m = 0.0;
+      for (int l = 0; l < Nsimd; l++) {
+        const RealD r = real(TensorRemove(extractLane(l, inner_v[ss])));
+        if ((l == 0) || (r > m)) m = r;
       }
-    }
+      dmax_p[ss] = m;
+    });
   }
+  acceleratorCopyFromDevice(dmax_p, &hmax[0], osites * sizeof(RealD));
+  RealD max = 0.0;
+  for (uint64_t ss = 0; ss < osites; ss++)
+    if ((ss == 0) || (hmax[ss] > max)) max = hmax[ss];
   grid->GlobalMax(max);
   return max;
 }

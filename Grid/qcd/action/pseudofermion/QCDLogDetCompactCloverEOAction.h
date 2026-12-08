@@ -1,3 +1,28 @@
+/*************************************************************************************
+
+    Grid physics library, www.github.com/paboyle/Grid
+
+    Source file: ./lib/qcd/action/pseudofermion/QCDLogDetCompactCloverEOAction.h
+
+    Copyright (C) 2026
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with this program; if not, write to the Free Software Foundation, Inc.,
+    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+    See the full license in the file "LICENSE" in the top level distribution directory
+*************************************************************************************/
+/*  END LEGAL */
 #pragma once
 // Log-determinant action for the even-site diagonal block in the
 // EO-preconditioned Wilson-Clover operator -- COMPACT-CLOVER variant.
@@ -170,12 +195,12 @@ public:
         handle, N,
         reinterpret_cast<cuDoubleComplex **>(&Aptrs[0]),
         N, &pivot[0], &info[0], lvol);
-    if (st != 0) {
+    if (st != CUBLAS_STATUS_SUCCESS) {
       std::cout << GridLogError
                 << "[QCDLogDetCompact::compute_logdet_gpu] cublasZgetrfBatched status=" << st
                 << std::endl;
-      abort();
     }
+    GRID_ASSERT(st == CUBLAS_STATUS_SUCCESS);
 
     // log|det(A)| = Σ_k log|U_kk|.  Sign of det doesn't matter for log|·|.
     ComplexD *MA = &M_dev[0];

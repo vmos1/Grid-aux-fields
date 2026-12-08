@@ -67,13 +67,15 @@
 //                  in (0,1), default 0.01, on |r|^2 (= QUDA's delta 0.1, which acts on |r|).  Unset, empty
 //                  or 0 = MixedPrecisionConjugateGradient, byte-identical; other values exit(1).
 //   HASEN_GRID_PADDED_SMEAR, HASEN_GRID_FS_STENCIL, HASEN_GRID_FAST_LINKS,
-//   HASEN_GRID_FUSED_CLOVER_BUILD, HASEN_GRID_DEVICE_MAXNORM  The force work outside the solves:
+//   HASEN_GRID_FUSED_CLOVER_BUILD  The force work outside the solves:
 //                  padded-cell stout smearing and pullback, the
 //                  import's field strength through a padded stencil, the doubled links with cached
-//                  coordinates, the compact clover term in one kernel, the force-max on the device.
+//                  coordinates, the compact clover term in one kernel.
 //                  DEFAULT ON: unset, empty or 1 = these paths, bit-identical to
 //                  the original ones; 0 = the original path (upstream Grid's code); other values
-//                  exit(1). Parsing: Grid/qcd/action/pseudofermion/hasen/default_on_switch.h.
+//                  stop the run with a GRID_ASSERT. Parsing:
+//                  Grid/qcd/action/pseudofermion/hasen/default_on_switch.h. The force-max of the
+//                  integrator's log lines is Grid's maxLocalNorm2, a device maximum.
 //   N_TRAJ         Number of trajectories (default 5)
 //   MDSTEPS        MD steps per trajectory (default 20)
 //   IMPORT_CFG     Path to starting gauge config (NERSC or Chroma LIME)

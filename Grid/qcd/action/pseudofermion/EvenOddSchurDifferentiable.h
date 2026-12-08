@@ -76,13 +76,14 @@ public:
     conformable(fcbgrid,V.Grid());
 
     // Inputs on either parity for a checkerboarded force (input_odd picks the
-    // derivative pieces below). The !CheckerboardedForce() branch still assumes
-    // Odd inputs: an Even input there gives MoeDeriv/MeoDeriv the wrong parities.
+    // derivative pieces below). The !CheckerboardedForce() branch takes Odd
+    // inputs only: an Even input there would give MoeDeriv/MeoDeriv the wrong parities.
     GRID_ASSERT(U.Checkerboard()==V.Checkerboard());
     const bool input_odd = (U.Checkerboard()==Odd);
 
     // Forces returned on the full 4D grid (checkerboard including s): same sequence, summed
     if ( !this->_Mat.CheckerboardedForce() ) {
+      GRID_ASSERT(U.Checkerboard()==Odd);
       GaugeField ForceO(Force.Grid());
       GaugeField ForceE(Force.Grid());
       this->_Mat.Meooe   (V,tmp1);
@@ -139,12 +140,13 @@ public:
     conformable(fcbgrid,V.Grid());
 
     // Either parity for a checkerboarded force; the !CheckerboardedForce()
-    // branch still assumes Odd inputs, as in MpcDeriv.
+    // branch takes Odd inputs only, as in MpcDeriv.
     GRID_ASSERT(U.Checkerboard()==V.Checkerboard());
     const bool input_odd = (V.Checkerboard()==Odd);
 
     // Forces returned on the full 4D grid (checkerboard including s): same sequence, summed
     if ( !this->_Mat.CheckerboardedForce() ) {
+      GRID_ASSERT(V.Checkerboard()==Odd);
       GaugeField ForceO(Force.Grid());
       GaugeField ForceE(Force.Grid());
       this->_Mat.MeooeDag   (V,tmp1);

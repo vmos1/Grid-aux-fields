@@ -79,6 +79,94 @@ public:
     return out;
   }
 
+  // Clover-term part of the fermion force, the clover part of MDeriv:
+  //   clover_force_mu = U_mu * sum_{nu != mu} -2 csw_{mu nu} Cmunu(U, Tr_spin(sigma_{mu nu} Lambda), mu, nu)
+  // from the spin-colour outer product Lambda of the two fermion fields (Impl::outerProductImpl)
+  // and the forward links U (Impl::extractLinkField of the doubled links). impl is the
+  // operator, for its spin trace; Helpers supplies Cmunu (the exponential clover has its own).
+  // The temporal-plane test (nu == 4 || mu == 4) is never true for mu, nu in 0..3, so csw_r
+  // multiplies every plane, including the XT, YT, ZT planes that the clover term builds with
+  // csw_t: the force is correct only for csw_r == csw_t.
+  template<class Helpers>
+  static void CloverDeriv(Impl &impl, GaugeField &clover_force, std::vector<GaugeLinkField> &U,
+                          PropagatorField &Lambda, RealD csw_r, RealD csw_t)
+  {
+    GaugeLinkField force_mu(clover_force.Grid()), lambda(clover_force.Grid());
+
+    Gamma::Algebra sigma[] = {
+        Gamma::Algebra::SigmaXY,
+        Gamma::Algebra::SigmaXZ,
+        Gamma::Algebra::SigmaXT,
+        Gamma::Algebra::MinusSigmaXY,
+        Gamma::Algebra::SigmaYZ,
+        Gamma::Algebra::SigmaYT,
+        Gamma::Algebra::MinusSigmaXZ,
+        Gamma::Algebra::MinusSigmaYZ,
+        Gamma::Algebra::SigmaZT,
+        Gamma::Algebra::MinusSigmaXT,
+        Gamma::Algebra::MinusSigmaYT,
+        Gamma::Algebra::MinusSigmaZT};
+
+    /*
+      sigma_{\mu \nu}=
+      | 0         sigma[0]  sigma[1]  sigma[2] |
+      | sigma[3]    0       sigma[4]  sigma[5] |
+      | sigma[6]  sigma[7]     0      sigma[8] |
+      | sigma[9]  sigma[10] sigma[11]   0      |
+    */
+
+    int count = 0;
+    clover_force = Zero();
+    for (int mu = 0; mu < 4; mu++)
+    {
+      force_mu = Zero();
+      for (int nu = 0; nu < 4; nu++)
+      {
+        if (mu == nu)
+          continue;
+
+        RealD factor;
+        if (nu == 4 || mu == 4)
+        {
+          factor = 2.0 * csw_t;
+        }
+        else
+        {
+          factor = 2.0 * csw_r;
+        }
+        PropagatorField Slambda = Gamma(sigma[count]) * Lambda; // sigma checked
+        impl.TraceSpinImpl(lambda, Slambda);                    // traceSpin ok
+        force_mu -= factor*Helpers::Cmunu(U, lambda, mu, nu);   // checked
+        count++;
+      }
+
+      pokeLorentz(clover_force, U[mu] * force_mu, mu);
+    }
+  }
+
+  // The same for fields X, Y on one checkerboard (MooDeriv, MeeDeriv: the derivative of the
+  // diagonal block Moo or Mee): Lambda is their outer product on that checkerboard's sites and
+  // zero on the other's. Umu is the operator's doubled-link field. No dagger argument is
+  // needed: the clover term is Hermitian.
+  template<class Helpers>
+  static void CloverDerivCb(Impl &impl, GaugeField &force, DoubledGaugeField &Umu,
+                            const FermionField &X, const FermionField &Y, RealD csw_r, RealD csw_t)
+  {
+    FermionField Xf(Umu.Grid()), Yf(Umu.Grid());
+    Xf = Zero(); Yf = Zero();
+    setCheckerboard(Xf, X);
+    setCheckerboard(Yf, Y);
+
+    PropagatorField Lambda(force.Grid());
+
+    std::vector<GaugeLinkField> U(Nd, force.Grid());
+    impl.extractLinkField(U, Umu);
+
+    impl.outerProductImpl(Lambda, Xf, Yf);
+
+    CloverDeriv<Helpers>(impl, force, U, Lambda, csw_r, csw_t);
+  }
+
   static CloverField fillCloverYZ(const GaugeLinkField &F)
   {
     CloverField T(F.Grid());

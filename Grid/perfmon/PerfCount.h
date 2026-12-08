@@ -49,17 +49,10 @@ Author: paboyle <paboyle@ph.ed.ac.uk>
 #else
 #include <sys/syscall.h>
 #endif
-#ifdef __x86_64__
-#ifdef GRID_CUDA
-// Stubs disabled: with GCC 12 behind nvcc the x86 intrinsics header (reached through Eigen
-// before this file) already declares __rdtsc and __rdpmc returning unsigned long long, so the
-// stubs are a second overload that differs in return type only and PerfCount.cc and Stat.cc
-// do not compile.
-//accelerator_inline uint64_t __rdtsc(void) {  return 0; }
-//accelerator_inline uint64_t __rdpmc(int ) {  return 0; }
-#else
+// The x86 time-stamp and performance counters (__rdtsc, __rdpmc) for PmuStat (Stat.cc), which
+// reads them only in builds without CUDA.
+#if defined(__x86_64__) && !defined(GRID_CUDA)
 #include <x86intrin.h>
-#endif
 #endif
 
 NAMESPACE_BEGIN(Grid);

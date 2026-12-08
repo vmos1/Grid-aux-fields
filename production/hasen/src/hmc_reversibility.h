@@ -150,7 +150,7 @@ HmcReversibilityStats HmcReversibilityLinkStats(const Field &d)
     Lattice<vscalar> ln2 = localNorm2(dmu);
     RealD s = 0.0, m = 0.0;
     {
-      autoView(ln2_v, ln2, CpuRead);  // one host view for the loop, as maxLocalNorm2
+      autoView(ln2_v, ln2, CpuRead);  // one host view for the whole loop, not one per site
       for (int l = 0; l < grid->lSites(); ++l) {
         Coordinate coor;
         scalar val;

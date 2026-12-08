@@ -1,3 +1,28 @@
+/*************************************************************************************
+
+    Grid physics library, www.github.com/paboyle/Grid
+
+    Source file: ./lib/qcd/action/pseudofermion/hasen/fused_clover_force.h
+
+    Copyright (C) 2026
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with this program; if not, write to the Free Software Foundation, Inc.,
+    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+    See the full license in the file "LICENSE" in the top level distribution directory
+*************************************************************************************/
+/*  END LEGAL */
 #pragma once
 // fused_clover_force.h
 //
@@ -7,8 +32,8 @@
 // FusedCloverForceEnabled(); default off, and then nothing here is constructed or run.
 //
 // What one MooDeriv/MeeDeriv body of CompactWilsonCloverFermion (or WilsonCloverFermion)
-// computes; the two are identical apart from the parity they assert. For half-grid spinors
-// U, V of one parity p (the `dag` argument is ignored):
+// computes (both call WilsonCloverHelpers::CloverDerivCb and differ only in the parity they
+// assert). For half-grid spinors U, V of one parity p (the `dag` argument is ignored):
 //   Uf, Vf = zero-filled full-grid copies of U, V                       (p-sites only)
 //   Ulinks[mu] = forward links of this->Umu (the doubled field: -0.5 * U with the boundary
 //            phases, WilsonFermion::ImportGauge; see Finish below)
@@ -71,7 +96,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace Grid {
+NAMESPACE_BEGIN(Grid);
 
 // Process-wide switch, set once by the caller from HASEN_GRID_FUSED_CLOVER_FORCE (default off).
 // A function-local static in an inline function: one instance across translation units.
@@ -288,4 +313,4 @@ class FusedCloverForce {
   }
 };
 
-}  // namespace Grid
+NAMESPACE_END(Grid);

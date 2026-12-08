@@ -13,7 +13,7 @@
 //      PaddedCell exchange per field + site-local kernels; max |diff| and rel per force_mu.
 //   5. padded_stout.h: PaddedSmearedConfiguration vs the stock
 //      SmearedConfiguration, smeared links and smeared_force of a random force, 1 and 2 levels.
-//   6. max_local_norm.h: HasenMaxLocalNorm2Device vs maxLocalNorm2.
+//   6. Grid's maxLocalNorm2 (a device maximum per outer site) vs a host site-by-site loop.
 // Expect max |diff| = 0 for both stages (bit-identical; stage 2 through its Opaque barriers).
 // PASS needs stage 1 exact, |ref| > 0, no NaN, and stage 2 within 1e-14 relative on every
 // force_mu (the bound if not exact; the line says "(exact)" when max |diff| = 0).
@@ -31,7 +31,6 @@
 #include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
 #include <Grid/qcd/action/pseudofermion/hasen/clover_cmunu.h>
 #include <Grid/qcd/action/pseudofermion/hasen/padded_stout.h>
-#include <Grid/qcd/action/pseudofermion/hasen/max_local_norm.h>
 
 #include <cmath>
 #include <iomanip>
@@ -68,6 +67,31 @@ double max_abs_diff(const GLF &a, const GLF &b)
       }
   a.Grid()->GlobalMax(m);
   return m;
+}
+
+// The global maximum of the site norm2 by a host loop over every local site: the reference
+// for Grid's maxLocalNorm2.
+template <class vobj>
+double host_max_local_norm2(const Lattice<vobj> &arg)
+{
+  typedef typename vobj::tensor_reduced vscalar;
+  typedef typename vscalar::scalar_object scalar;
+  Lattice<vscalar> inner = localNorm2(arg);
+  GridBase *grid = arg.Grid();
+  RealD max = 0.0;
+  {
+    autoView(inner_v, inner, CpuRead);
+    for (int l = 0; l < grid->lSites(); l++) {
+      Coordinate coor;
+      scalar val;
+      grid->LocalIndexToLocalCoor(l, coor);
+      peekLocalSite(val, inner_v, coor);
+      const RealD r = real(TensorRemove(val));
+      if ((l == 0) || (r > max)) max = r;
+    }
+  }
+  grid->GlobalMax(max);
+  return max;
 }
 
 double rel_diff(const GLF &a, const GLF &ref)
@@ -349,28 +373,28 @@ int main(int argc, char **argv)
                   << " t_pullback_padded_s=" << t_fp / 1e6 / reps << std::endl;
     }
 
-    // ---- 6. device-side maxLocalNorm2 (HASEN_GRID_DEVICE_MAXNORM=1, max_local_norm.h) ----
+    // ---- 6. maxLocalNorm2 (device maximum per outer site) vs a host site-by-site loop ----
     {
       LatticeGaugeField F(&Grid_);
       gaussian(pRNG, F);
-      const double a = maxLocalNorm2(F), b = HasenMaxLocalNorm2Device(F);
-      const double c = maxLocalNorm2(lambda[0]), d = HasenMaxLocalNorm2Device(lambda[0]);
+      const double a = host_max_local_norm2(F), b = maxLocalNorm2(F);
+      const double c = host_max_local_norm2(lambda[0]), d = maxLocalNorm2(lambda[0]);
       if (!(a == b) || !(c == d) || !(a > 0)) pass = false;
       double t_up = 0, t_dev = 0;
       for (int r = 0; r < reps; r++) {
         t0 = usecond();
-        volatile double x = maxLocalNorm2(F);
+        volatile double x = host_max_local_norm2(F);
         t_up += usecond() - t0;
         t0 = usecond();
-        volatile double y = HasenMaxLocalNorm2Device(F);
+        volatile double y = maxLocalNorm2(F);
         t_dev += usecond() - t0;
         (void)x;
         (void)y;
       }
       if (boss)
-        std::cout << std::setprecision(17) << "MAXNORM gauge upstream=" << a << " device=" << b
-                  << " link upstream=" << c << " device=" << d << ((a == b && c == d) ? " (exact)" : " BAD")
-                  << std::scientific << std::setprecision(6) << " t_upstream_s=" << t_up / 1e6 / reps
+        std::cout << std::setprecision(17) << "MAXNORM gauge host=" << a << " device=" << b
+                  << " link host=" << c << " device=" << d << ((a == b && c == d) ? " (exact)" : " BAD")
+                  << std::scientific << std::setprecision(6) << " t_host_s=" << t_up / 1e6 / reps
                   << " t_device_s=" << t_dev / 1e6 / reps << std::endl;
     }
 
