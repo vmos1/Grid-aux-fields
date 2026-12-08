@@ -12,12 +12,13 @@
 //      fused arithmetic equals the body's for one pair (header notes), so expect rel = 0.
 // PASS needs every rel <= 1e-12, |ref| > 0 and no NaN. (Finish takes the operator, not a plain
 // gauge field: the operator stores -0.5 * U, so a force built from a plain U would be 16x off;
-// see the header.)
+// see the header.) --csw sets csw_r and, unless --csw-t is given, csw_t; with --csw-t different
+// the check covers the separate factors of the temporal (XT, YT, ZT) and spatial planes.
 //
 // Usage (4 GPUs, one rank per GPU):
 //   test_fused_clover_force --grid 16.16.16.48 --mpi 1.1.2.2 [--cfg <lime>] [--mass -0.245]
-//                           [--csw 1.24930970916466] [--npairs 5] [--stout-rho 0.125]
-//                           [--stout-nsmear 1]
+//                           [--csw 1.24930970916466] [--csw-t <csw>] [--npairs 5]
+//                           [--stout-rho 0.125] [--stout-nsmear 1]
 
 #include <Grid/Grid.h>
 #include <Grid/parallelIO/IldgIO.h>
@@ -74,6 +75,7 @@ int main(int argc, char **argv)
         "/global/cfs/cdirs/m4599/Users/vayyar/grid_qcd/data/cl3_16_48_b6p1_m0p2450_a_cfg_11100.lime");
     const double mass = arg_double(argc, argv, "--mass", -0.245);
     const double csw = arg_double(argc, argv, "--csw", 1.24930970916466);
+    const double csw_t = arg_double(argc, argv, "--csw-t", csw);
     const int npairs = arg_int(argc, argv, "--npairs", 5);
     const double stout_rho = arg_double(argc, argv, "--stout-rho", 0.125);
     const int stout_nsmear = arg_int(argc, argv, "--stout-nsmear", 1);
@@ -86,7 +88,7 @@ int main(int argc, char **argv)
     GridRedBlackCartesian RBGrid_(&Grid_);
     const bool boss = Grid_.IsBoss();
     if (boss)
-      std::cout << "RUN cfg " << cfg << " mass " << mass << " csw " << csw << " npairs " << npairs
+      std::cout << "RUN cfg " << cfg << " mass " << mass << " csw " << csw << " csw_t " << csw_t << " npairs " << npairs
                 << " stout rho " << stout_rho << " nsmear " << stout_nsmear << std::endl;
 
     // ---- gauge field: read, as the driver's IMPORT_CFG branch (test_grid_mg_odd.cc) ----
@@ -130,7 +132,7 @@ int main(int argc, char **argv)
     WilsonImplParams impl_p;
     impl_p.boundary_phases = std::vector<Complex>({1., 1., 1., -1.});
     WilsonAnisotropyCoefficients anis;
-    WCF op(Usm, Grid_, RBGrid_, mass, csw, csw, /*cF=*/1.0, anis, impl_p);
+    WCF op(Usm, Grid_, RBGrid_, mass, csw, csw_t, /*cF=*/1.0, anis, impl_p);
 
     // ---- random pairs and coefficients (fixed seeds; coefficients identical on all ranks) ----
     GridParallelRNG pRNG(&Grid_);

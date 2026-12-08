@@ -39,15 +39,13 @@
 //            phases, WilsonFermion::ImportGauge; see Finish below)
 //   Lambda = outerProduct(Uf, Vf), i.e. Lambda(x) = Uf(x) Vf(x)^dag     (spin x colour)
 //   mat = 0; for mu, for nu != mu, in row-major (mu,nu) order, count = 0..11:
-//     factor = 2 csw_r: the temporal-plane test `nu == 4 || mu == 4` (as in MDeriv) is never
-//              true for mu, nu in 0..3, so csw_r is applied on every plane, including the XT,
-//              YT, ZT planes that the clover term builds with csw_t. The bodies, and this
-//              fused pass, are therefore correct only for csw_r == csw_t (Finish asserts it).
+//     factor = 2 csw_t if mu or nu is the temporal direction Tdir (the XT, YT, ZT planes),
+//              else 2 csw_r, as the clover term is built (WilsonCloverHelpers::CloverDeriv)
 //     lambda = TraceSpin( sigma[count] Lambda ),  sigma[count] = sigma_{mu nu}
 //              (sigma table: SigmaXY.. for mu<nu, MinusSigma(nu,mu) for mu>nu)
 //     force_mu -= factor * Cmunu(Ulinks, lambda, mu, nu)
 //   mat_mu = Ulinks[mu] * force_mu   (pokeLorentz)
-// csw_r is the operator member, already 0.5 * the constructor's csw_r (see the constructor).
+// csw_r and csw_t are the operator members, already 0.5 * the constructor's (see the constructor).
 //
 // Why one pass is exact. Every step after the outer product is real-linear in Lambda:
 // Gamma.Lambda, the spin trace and Cmunu (which uses lambda and adj(lambda),
@@ -144,7 +142,7 @@ class FusedCloverForce {
   }
 
   // The clover pass on the accumulated Lambda with the operator's own links and csw, exactly
-  // as a body reads them (this->Umu, csw_r). Used by the actions. Lambda is left untouched.
+  // as a body reads them (this->Umu, csw_r, csw_t). Used by the actions. Lambda is left untouched.
   // `tag` names the caller in a one-time log line (first Finish per tag per process).
   //
   // The operator's Umu is the ONLY supported link source. It is not the imported gauge
@@ -161,15 +159,12 @@ class FusedCloverForce {
     static_assert(std::is_same<FermOp, CompactWilsonCloverFermion<Impl, CompactCloverHelpers<Impl>>>::value ||
                       std::is_same<FermOp, WilsonCloverFermion<Impl, CloverHelpers<Impl>>>::value,
                   "FusedCloverForce: only the standard (compact) Wilson-clover operators");
-    // MooDeriv/MeeDeriv take 2*csw_r on every plane (their temporal-plane test is never true);
-    // the fused pass reproduces that, which is correct only for csw_r == csw_t.
-    GRID_ASSERT(op.csw_r == op.csw_t);
     conformable(force_out.Grid(), op.GaugeGrid());
     std::vector<GaugeLinkField> Ulinks(Nd, force_out.Grid());
     for (int mu = 0; mu < Nd; mu++)  // WilsonImpl::extractLinkField body
       Ulinks[mu] = PeekIndex<LorentzIndex>(op.Umu, mu);
     Announce(tag);
-    FinishLinks(Ulinks, op.csw_r, force_out);
+    FinishLinks(Ulinks, op.csw_r, op.csw_t, force_out);
   }
 
   int NumMoo() const { return n_odd_; }
@@ -230,7 +225,7 @@ class FusedCloverForce {
   }
 
   // The bodies' (mu,nu) loop on the accumulated Lambda, with 6 sigma traces (see file header).
-  void FinishLinks(std::vector<GaugeLinkField> &Ulinks, RealD csw_r, GaugeField &force_out) const
+  void FinishLinks(std::vector<GaugeLinkField> &Ulinks, RealD csw_r, RealD csw_t, GaugeField &force_out) const
   {
     GridBase *fgrid = force_out.Grid();
     GridBase *rbgrid = LambdaOdd.Grid();
@@ -270,10 +265,12 @@ class FusedCloverForce {
     // HASEN_GRID_CLOVER_STENCIL=1: the whole loop below as one PaddedCell exchange per field
     // and site-local kernels (clover_cmunu.h), then the same link product.
     if (CloverStencilEnabled()) {
-      const RealD factor = 2.0 * csw_r;  // csw_r on every plane, as the bodies; signed as below
       RealD sf[4][4];
       for (int mu = 0; mu < 4; mu++)
-        for (int nu = 0; nu < 4; nu++) sf[mu][nu] = (mu == nu) ? 0.0 : ((mu < nu) ? factor : -factor);
+        for (int nu = 0; nu < 4; nu++) {
+          const RealD factor = (nu == Tdir || mu == Tdir) ? 2.0 * csw_t : 2.0 * csw_r;  // as the bodies; signed as below
+          sf[mu][nu] = (mu == nu) ? 0.0 : ((mu < nu) ? factor : -factor);
+        }
       const GaugeLinkField *lam[6] = {&lambda[0], &lambda[1], &lambda[2], &lambda[3], &lambda[4], &lambda[5]};
       std::vector<GaugeLinkField> force_mu(Nd, fgrid);
       CloverCmunuStencil<Impl>::Instance().ForceMu(Ulinks, lam, sigma_idx, sf, force_mu);
@@ -299,7 +296,7 @@ class FusedCloverForce {
       force_mu = Zero();
       for (int nu = 0; nu < 4; nu++) {
         if (mu == nu) continue;
-        const RealD factor = 2.0 * csw_r;  // as the bodies, whose csw_t branch is unreachable
+        const RealD factor = (nu == Tdir || mu == Tdir) ? 2.0 * csw_t : 2.0 * csw_r;  // as the bodies
         // sigma_{mu nu} = -sigma_{nu mu}: the sign goes into the factor (file header).
         const RealD signed_factor = (mu < nu) ? factor : -factor;
         if (cache)

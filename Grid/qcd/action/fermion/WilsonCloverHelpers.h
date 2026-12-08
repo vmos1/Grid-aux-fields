@@ -84,9 +84,8 @@ public:
   // from the spin-colour outer product Lambda of the two fermion fields (Impl::outerProductImpl)
   // and the forward links U (Impl::extractLinkField of the doubled links). impl is the
   // operator, for its spin trace; Helpers supplies Cmunu (the exponential clover has its own).
-  // The temporal-plane test (nu == 4 || mu == 4) is never true for mu, nu in 0..3, so csw_r
-  // multiplies every plane, including the XT, YT, ZT planes that the clover term builds with
-  // csw_t: the force is correct only for csw_r == csw_t.
+  // csw_{mu nu} is csw_t on the planes that contain the temporal direction Tdir (XT, YT, ZT)
+  // and csw_r on the spatial planes, as ImportGauge builds the clover term.
   template<class Helpers>
   static void CloverDeriv(Impl &impl, GaugeField &clover_force, std::vector<GaugeLinkField> &U,
                           PropagatorField &Lambda, RealD csw_r, RealD csw_t)
@@ -126,7 +125,7 @@ public:
           continue;
 
         RealD factor;
-        if (nu == 4 || mu == 4)
+        if (nu == Tdir || mu == Tdir)
         {
           factor = 2.0 * csw_t;
         }

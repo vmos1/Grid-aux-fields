@@ -265,8 +265,8 @@ void WilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField &force, const F
   Impl::outerProductImpl(Lambda, X, Y);
   //std::cout << "Lambda:" << Lambda << std::endl;
 
-  // The clover-term derivative (WilsonCloverHelpers::CloverDeriv, which notes that csw_t
-  // is not applied to the temporal planes).
+  // The clover-term derivative (WilsonCloverHelpers::CloverDeriv: csw_t on the planes that
+  // contain the temporal direction, csw_r on the spatial planes, as in the clover term).
   Helpers::template CloverDeriv<CloverHelpers>(*this, clover_force, U, Lambda, csw_r, csw_t);
   //clover_force *= csw;
   force += clover_force;
@@ -275,9 +275,8 @@ void WilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField &force, const F
 template<class Impl, class CloverHelpers>
 void WilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField &mat, const FermionField &X, const FermionField &Y, int dag)
 {
-  // The clover part of MDeriv restricted to odd sites (WilsonCloverHelpers::CloverDerivCb).
-  // Like MDeriv it applies csw_r on every plane, including the XT, YT, ZT planes that the
-  // clover term builds with csw_t: correct only for csw_r == csw_t.
+  // The clover part of MDeriv restricted to odd sites (WilsonCloverHelpers::CloverDerivCb),
+  // with MDeriv's csw_r and csw_t on each plane.
   GRID_ASSERT(X.Checkerboard() == Odd);
   GRID_ASSERT(Y.Checkerboard() == Odd);
   Helpers::template CloverDerivCb<CloverHelpers>(*this, mat, this->Umu, X, Y, csw_r, csw_t);
@@ -286,8 +285,7 @@ void WilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField &mat, const F
 template<class Impl, class CloverHelpers>
 void WilsonCloverFermion<Impl, CloverHelpers>::MeeDeriv(GaugeField &mat, const FermionField &X, const FermionField &Y, int dag)
 {
-  // As MooDeriv on even sites, with the same csw_r-on-every-plane factor:
-  // correct only for csw_r == csw_t.
+  // As MooDeriv, on even sites.
   GRID_ASSERT(X.Checkerboard() == Even);
   GRID_ASSERT(Y.Checkerboard() == Even);
   Helpers::template CloverDerivCb<CloverHelpers>(*this, mat, this->Umu, X, Y, csw_r, csw_t);

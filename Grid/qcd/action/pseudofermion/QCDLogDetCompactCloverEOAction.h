@@ -328,9 +328,8 @@ public:
 
     // Sigma loop: same structure as WilsonCloverFermion::MDeriv.
     // Uses 12-element sigma array (including MinusSigma for nu<mu pairs).
-    // Unlike MDeriv's (nu == 4 || mu == 4), the temporal test here (mu or nu == 3)
-    // gives csw_t on the XT, YT, ZT planes, as in the clover term; the two forces
-    // differ when csw_r != csw_t.
+    // csw_t on the planes that contain the temporal direction 3 (XT, YT, ZT), csw_r on
+    // the spatial planes, as in the clover term and in MDeriv.
     Gamma::Algebra sigma[] = {
         Gamma::Algebra::SigmaXY,
         Gamma::Algebra::SigmaXZ,

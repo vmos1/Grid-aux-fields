@@ -220,8 +220,8 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField& force, 
   Impl::outerProductImpl(Lambda, X, Y);
   //std::cout << "Lambda:" << Lambda << std::endl;
 
-  // The clover-term derivative (WilsonCloverHelpers::CloverDeriv, which notes that csw_t
-  // is not applied to the temporal planes).
+  // The clover-term derivative (WilsonCloverHelpers::CloverDeriv: csw_t on the planes that
+  // contain the temporal direction, csw_r on the spatial planes, as in the clover term).
   Helpers::template CloverDeriv<CloverHelpers>(*this, clover_force, U, Lambda, csw_r, csw_t);
   //clover_force *= csw;
   force += clover_force;
@@ -231,9 +231,8 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField& force, 
 // WilsonCloverFermion::MooDeriv (WilsonCloverHelpers::CloverDerivCb): the force
 // depends only on the gauge links (this->Umu) and the outer product of the
 // (odd-parity) fermion fields, not on the stored clover term, so the compact
-// Diagonal/Triangle layout plays no part. Like MDeriv it applies csw_r on every
-// plane, including the XT, YT, ZT planes that the clover term builds with csw_t:
-// the force is correct only for csw_r == csw_t.
+// Diagonal/Triangle layout plays no part. The factor on each plane is MDeriv's
+// (csw_t on the planes that contain the temporal direction, csw_r on the others).
 template<class Impl, class CloverHelpers>
 void CompactWilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField& mat, const FermionField& U, const FermionField& V, int dag) {
   GRID_ASSERT(!fixedBoundaries); // TODO check for changes required for open bc
@@ -243,8 +242,7 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField& mat, 
 }
 
 // Clover-diagonal force on the even sublattice: MooDeriv above for even-parity
-// inputs (as WilsonCloverFermion::MeeDeriv), with the same csw_r-on-every-plane
-// factor, correct only for csw_r == csw_t.
+// inputs (as WilsonCloverFermion::MeeDeriv).
 template<class Impl, class CloverHelpers>
 void CompactWilsonCloverFermion<Impl, CloverHelpers>::MeeDeriv(GaugeField& mat, const FermionField& U, const FermionField& V, int dag) {
   GRID_ASSERT(!fixedBoundaries); // TODO check for changes required for open bc
