@@ -26,9 +26,8 @@
 #pragma once
 // default_on_switch.h: how the four default-on switches are read: HASEN_GRID_PADDED_SMEAR,
 // HASEN_GRID_FS_STENCIL, HASEN_GRID_FAST_LINKS, HASEN_GRID_FUSED_CLOVER_BUILD.
-// Unset or empty = the fast path; 1 = the fast path; 0 = the original path (upstream Grid's
-// own code, kept for comparison); any other value stops the run with an error message and a
-// GRID_ASSERT.
+// Unset or empty = the fast path; 1 = the fast path; 0 = Grid's stock code for the same step
+// (for comparison); any other value stops the run with an error message and a GRID_ASSERT.
 // Each caller reads its switch once (function-local static).
 #include <Grid/GridCore.h>
 #include <cstdlib>
@@ -42,9 +41,9 @@ inline bool HasenDefaultOnSwitch(const char *name)
   const char *e = std::getenv(name);
   if (e == nullptr || *e == '\0') return true;  // default: the fast path
   if (std::strcmp(e, "1") == 0) return true;
-  if (std::strcmp(e, "0") == 0) return false;   // the original (upstream) path
-  std::cerr << "ERROR: " << name << "=" << e << ": must be 0 (original upstream path) or 1 (fast path;"
-            << " unset or empty = 1, the default)." << std::endl;
+  if (std::strcmp(e, "0") == 0) return false;   // Grid's stock code path
+  std::cerr << "ERROR: " << name << "=" << e << ": must be 0 (Grid's stock code path) or 1"
+            << " (fast path; unset or empty = 1, the default)." << std::endl;
   const bool switch_value_is_0_or_1 = false;
   GRID_ASSERT(switch_value_is_0_or_1);
   return false;

@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Prepare, configure, build and install the Grid library of this fork (branch
-# pure-txqcd of vmos1/Grid-aux-fields) on Perlmutter. Out of source: the tree is
+# Prepare, configure, build and install the Grid library of this repository on
+# Perlmutter. Out of source: the tree is
 # this repo (CFS), the build tree is builds/grid/build-gpu (scratch through the
-# workspace's builds/ symlink), the install prefix is installs/grid-aux-fields-gpu
-# (CFS). Paths: workflow/paths.sh.
-# Adapted from grid-lqcd-workflow/1_build_grid/build_grid_stock_hmc.sh: the
-# tree IS the source (no staging clone, no patch step: the patches are commits).
+# workspace's builds/ symlink), the install prefix is INSTALL_PREFIX (CFS).
+# Paths: workflow/paths.sh.
+# The tree is the source: configure runs on it directly, with no staging copy.
 #
 # Actions:
 #   prepare    vendor Eigen 3.4.0 (symlinks into builds/), Grid/Eigen.inc, scripts/filelist, autoreconf
-#   configure  configure for Perlmutter A100, identical flags to the stock build, no QUDA
+#   configure  configure for Perlmutter A100 (flags in configure_grid below)
 #   build      make libGrid     -- ALLOCATION ONLY (compute node), JOBS default 16
 #   install    make install     -- ALLOCATION ONLY
 #   all        prepare + configure   (never builds)
 #   info       print paths only
 #
 # Env overrides: TREE, BUILD_DIR (default BUILD), INSTALL_PREFIX, JOBS, EIGEN_ARCHIVE,
-# EIGEN_DIR, PROVENANCE. Provenance (tree SHA, dirty flag, configure command) is
+# EIGEN_DIR, PROVENANCE, EXTRA_CONFIGURE, HDF5_PREFIX, ALLOW_NO_ALLOC=1 (build or install
+# outside an allocation). Provenance (tree SHA, dirty flag, configure command) is
 # appended to ${PROVENANCE} in the workspace root.
 
 set -euo pipefail
@@ -34,9 +34,9 @@ EIGEN_SHA256=b4c198460eba6f28d34894e3a5710998818515104d6e74e5cc331ce31e46e626
 EIGEN_DIR=${EIGEN_DIR:-${WS}/builds/eigen-3.4.0}
 PREPARED_MARKER=${TREE}/.grid-fork-prepared
 PROVENANCE=${PROVENANCE:-${WS}/PROVENANCE_grid_build.txt}
-# Extra configure options, space-separated. Default: HDF5 (the aux-field generators
-# and measurement programs write hmc_diagnostics.*.h5 through Grid's Hdf5IO, which
-# needs the C++ API of the serial cray-hdf5), when the prefix is present.
+# Extra configure options, space-separated. Default: HDF5, i.e. Grid's Hdf5IO (which
+# needs the C++ API of the serial cray-hdf5), when the prefix is present. The HMC driver
+# does not use it (workflow/build_driver_fork.sh drops the HDF5 libraries from its link).
 HDF5_PREFIX=${HDF5_PREFIX:-/opt/cray/pe/hdf5/1.14.3.9/gnu/12.3}
 if [[ -z ${EXTRA_CONFIGURE+x} ]]; then
   if [[ -f ${HDF5_PREFIX}/include/H5Cpp.h ]]; then EXTRA_CONFIGURE="--with-hdf5=${HDF5_PREFIX}"; else EXTRA_CONFIGURE=""; fi
@@ -93,7 +93,7 @@ prepare() {
 
 configure_grid() {
   [[ -x "${TREE}/configure" ]] || { printf 'ERROR: run %s prepare first\n' "$0" >&2; exit 1; }
-  # Flags identical to build_grid_stock_hmc.sh. No --with-quda, ever.
+  # Perlmutter A100: CUDA accelerator, GPU SIMD, MPI comms with NVLink shared memory.
   local cmd=(
     "${TREE}/configure"
     --prefix="${INSTALL_PREFIX}"

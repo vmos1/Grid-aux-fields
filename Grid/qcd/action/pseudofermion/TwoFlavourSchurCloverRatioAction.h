@@ -26,14 +26,18 @@
 #pragma once
 // Two-flavour Schur-complement Hasenbusch RATIO action for Wilson-Clover.
 //
-// det(NumOp)^2 / det(DenOp)^2, restricted to the odd-parity Schur complement
-// ONLY -- no even-even (clover diagonal) term, no ConstEE assumption.
+// det(DenOp)^2 / det(NumOp)^2 (DenOp the lighter mass, NumOp the heavier),
+// restricted to the odd-parity Schur complement ONLY -- no even-even (clover
+// diagonal) term, no ConstEE assumption.
 //
 // TwoFlavourEvenOddRatio.h assumes ConstEE==1 and therefore cannot be used
 // with a clover operator, where M_ee depends on U.  This class mirrors
 // TwoFlavourSchurCloverAction.h (which leaves M_ee to a separate exact,
 // non-stochastic log-det monomial, QCDLogDetCompactCloverEOAction) and extends
 // it to a NumOp/DenOp ratio the same way TwoFlavourRatio.h extends TwoFlavour.h.
+// As there, the default FermionOp is the non-compact WilsonCloverFermion; in a chain
+// closed by QCDLogDetCompactCloverEOAction, which takes only CompactWilsonCloverFermion,
+// FermionOp is that compact operator.
 //
 // Physics: in a Hasenbusch chain built from N masses m_0 < m_1 < ... <
 // m_{N-1}, det(M(m_0))^2 telescopes as
@@ -230,38 +234,38 @@ public:
       fused.Finish(DenOp, tmp, "TwoFlavourSchurCloverRatioAction");
       dSdU = dSdU + tmp;
     } else {
-    // DenOp odd-diagonal (Moo) force -- same (Y,X) pairing as the Mpc hopping terms.
-    DenOp.MooDeriv(tmp, Y, X, DaggerNo);   dSdU = dSdU - tmp;
-    DenOp.MooDeriv(tmp, X, Y, DaggerYes);  dSdU = dSdU - tmp;
+      // DenOp odd-diagonal (Moo) force -- same (Y,X) pairing as the Mpc hopping terms.
+      DenOp.MooDeriv(tmp, Y, X, DaggerNo);   dSdU = dSdU - tmp;
+      DenOp.MooDeriv(tmp, X, Y, DaggerYes);  dSdU = dSdU - tmp;
 
-    // DenOp even-diagonal (Mee) chain-rule force:
-    //   W_e = Mee^{-1} Meo X,  Z_e = Mee^{-dag} Moe^dag Y
-    FermionField W_e(fcbgrid), Z_e(fcbgrid), tmp1(fcbgrid);
-    DenOp.Meooe(X, tmp1);         DenOp.MooeeInv(tmp1, W_e);
-    DenOp.MeooeDag(Y, tmp1);      DenOp.MooeeInvDag(tmp1, Z_e);
-    DenOp.MeeDeriv(tmp, Z_e, W_e, DaggerNo);   dSdU = dSdU - tmp;
-    DenOp.MeeDeriv(tmp, W_e, Z_e, DaggerYes);  dSdU = dSdU - tmp;
+      // DenOp even-diagonal (Mee) chain-rule force:
+      //   W_e = Mee^{-1} Meo X,  Z_e = Mee^{-dag} Moe^dag Y
+      FermionField W_e(fcbgrid), Z_e(fcbgrid), tmp1(fcbgrid);
+      DenOp.Meooe(X, tmp1);         DenOp.MooeeInv(tmp1, W_e);
+      DenOp.MeooeDag(Y, tmp1);      DenOp.MooeeInvDag(tmp1, Z_e);
+      DenOp.MeeDeriv(tmp, Z_e, W_e, DaggerNo);   dSdU = dSdU - tmp;
+      DenOp.MeeDeriv(tmp, W_e, Z_e, DaggerYes);  dSdU = dSdU - tmp;
 
-    // NumOp odd-diagonal (Moo) force -- same (PhiOdd,X) pairing as the Vpc
-    // hopping terms (PhiOdd plays DenOp-side "Y"'s role here).
-    NumOp.MooDeriv(tmp, PhiOdd, X, DaggerNo);   dSdU = dSdU + tmp;
-    NumOp.MooDeriv(tmp, X, PhiOdd, DaggerYes);  dSdU = dSdU + tmp;
+      // NumOp odd-diagonal (Moo) force -- same (PhiOdd,X) pairing as the Vpc
+      // hopping terms (PhiOdd plays DenOp-side "Y"'s role here).
+      NumOp.MooDeriv(tmp, PhiOdd, X, DaggerNo);   dSdU = dSdU + tmp;
+      NumOp.MooDeriv(tmp, X, PhiOdd, DaggerYes);  dSdU = dSdU + tmp;
 
-    // NumOp even-diagonal (Mee) chain-rule force:
-    //   W_v = Mee^{-1} Meo X,  Z_v = Mee^{-dag} Moe^dag PhiOdd
-    FermionField W_v(fcbgrid), Z_v(fcbgrid);
-    NumOp.Meooe(X, tmp1);         NumOp.MooeeInv(tmp1, W_v);
-    NumOp.MeooeDag(PhiOdd, tmp1); NumOp.MooeeInvDag(tmp1, Z_v);
-    NumOp.MeeDeriv(tmp, Z_v, W_v, DaggerNo);   dSdU = dSdU + tmp;
-    NumOp.MeeDeriv(tmp, W_v, Z_v, DaggerYes);  dSdU = dSdU + tmp;
+      // NumOp even-diagonal (Mee) chain-rule force:
+      //   W_v = Mee^{-1} Meo X,  Z_v = Mee^{-dag} Moe^dag PhiOdd
+      FermionField W_v(fcbgrid), Z_v(fcbgrid);
+      NumOp.Meooe(X, tmp1);         NumOp.MooeeInv(tmp1, W_v);
+      NumOp.MeooeDag(PhiOdd, tmp1); NumOp.MooeeInvDag(tmp1, Z_v);
+      NumOp.MeeDeriv(tmp, Z_v, W_v, DaggerNo);   dSdU = dSdU + tmp;
+      NumOp.MeeDeriv(tmp, W_v, Z_v, DaggerYes);  dSdU = dSdU + tmp;
     }
 
     // No separate EvenEven stochastic term: this class only ever represents
     // the odd-parity Schur complement.  The clover M_ee DETERMINANT (as
     // opposed to the M_ee dependence of Mpc/Vpc handled above) is supplied
     // separately and exactly by QCDLogDetCompactCloverEOAction at the
-    // lightest mass of the chain -- see the
-    // telescoping argument in the file header comment.
+    // lightest mass of the chain -- see the telescoping argument in the file
+    // header comment.
     dSdU = -dSdU;
   }
 };

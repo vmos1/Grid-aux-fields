@@ -40,13 +40,15 @@
 //     Opaque, generalised to iScalar/iVector/iMatrix nests and to fp32). With it a fused
 //     kernel performs the chain's IEEE operations in the chain's order and pairing: nvcc
 //     cannot fold an adj() negation into the next product or fuse a multiply-add across a
-//     former kernel boundary. A no-op on the host compile pass.
+//     former kernel boundary. The barrier is PTX inline asm under __CUDA_ARCH__; on the host
+//     pass and on HIP or SYCL builds it compiles to nothing, so the bit-identity claims that
+//     rest on it (here, padded_stout.h, fast_import.h, clover_cmunu.h) hold for CUDA builds.
 //   HasenPaddedStencil: a depth-1 PaddedCell plus a GeneralLocalStencil for a list of shifts on
 //     the padded grid, made once per (grid, shift list) and never freed (exit order: a
 //     PaddedCell must not outlive its grid, and a caller may call Grid_finalize before its
 //     locals die; clover_cmunu.h does the same). The kernels run on the padded grid and their
-//     results are cut back with PaddedCell::Extract, upstream's pattern (WilsonLoops.h
-//     StaplePaddedAll, HISQSmearing.h).
+//     results are cut back with PaddedCell::Extract, the pattern of Grid's WilsonLoops.h
+//     StaplePaddedAll and HISQSmearing.h.
 #include <Grid/GridCore.h>
 #include <Grid/qcd/action/pseudofermion/hasen/default_on_switch.h>
 #include <cstdlib>
@@ -54,12 +56,6 @@
 #include <vector>
 
 NAMESPACE_BEGIN(Grid);
-
-inline bool HasenEnvFlag(const char *name)
-{
-  const char *e = std::getenv(name);
-  return e && e[0] == '1';
-}
 
 // ---- coalesced peek / poke of one Lorentz direction (exact copies) ----
 // out = PeekIndex<LorentzIndex>(in, mu); works for the gauge field (Nd directions) and the

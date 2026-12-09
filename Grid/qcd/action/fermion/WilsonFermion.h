@@ -248,7 +248,7 @@ public:
     StencilOdd.SetSloppyComms(sloppy);
   }
 
-  // Copy of the gauge field , with even and odd subsets. They live in _links, owned by this
+  // Copy of the gauge field, with even and odd subsets. They live in _links, owned by this
   // operator or, with HASEN_GRID_SHARE_OP_FIELDS=1, shared (SharedOperatorFields.h). _links
   // must stay declared before the three references, and _linksShared before _links (the _links
   // initializer sets it).

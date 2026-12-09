@@ -866,7 +866,7 @@ class IldgReader : public GridLimeReader {
 
     //////////////////////////////////////////////////////
     // Minimally must find binary segment and checksum.
-    // The ILDG LFN record is optional — chroma-produced ILDG configs (which
+    // The ILDG LFN record is optional -- chroma-produced ILDG configs (which
     // otherwise satisfy the ILDG spec) don't always include it.
     //////////////////////////////////////////////////////
     GRID_ASSERT(found_ildgBinary);

@@ -17,28 +17,26 @@
 // solver state of the backward leg behind (the multigrid generations, any rebuild it made), so
 // a run with the test is a validation run, not a production run.
 //
-// The backward leg as a new trajectory: the multigrid setup's
-// history is what the test measures, so at the turning point the driver's hook does to the
-// hierarchy what the end of a trajectory does in a chain, GridMGHierarchy::NoteTrajectoryEnd
-// (the GridMGTrajResetObserver's call). With GRID_MG_TRAJ_RESET=1 (the default)
-// the backward leg's first multigrid solve, its first force at U1,
-// therefore builds cold, as the next trajectory's first solve would at U1 in a chain; with
-// GRID_MG_TRAJ_RESET=0 the setup carries over as it does from one trajectory to the next, a
-// pending soft trigger included (executed at the backward leg's first gauge import, as at the
-// next trajectory's). The log shows every setup action of both legs
-// (the hierarchy's "build #", "recoarsen #", "refresh #" lines, between the [Reversibility]
-// markers), and the hierarchy's counts at the start of the forward leg, at the turning point and
-// at the end of the backward leg. The forward leg is exactly a trajectory of a run without the
-// test.
+// The backward leg as a new trajectory: the multigrid setup's history is what the test
+// measures, so at the turning point the driver's hook does to the hierarchy what the end of a
+// trajectory does in a chain, GridMGHierarchy::NoteTrajectoryEnd (the GridMGTrajResetObserver's
+// call). With GRID_MG_TRAJ_RESET=1 (the default) the backward leg's first multigrid solve, its
+// first force at U1, therefore builds cold, as the next trajectory's first solve would at U1 in
+// a chain; with GRID_MG_TRAJ_RESET=0 the setup carries over as it does from one trajectory to
+// the next, a pending soft trigger included (executed at the backward leg's first gauge import,
+// as at the next trajectory's). The log shows every setup action of both legs (the hierarchy's
+// "build #", "recoarsen #", "refresh #" lines, between the [Reversibility] markers), and the
+// hierarchy's counts at the start of the forward leg, at the turning point and at the end of the
+// backward leg. The forward leg is exactly a trajectory of a run without the test.
 //
 // Nothing else is reset between the legs: the pseudofermions keep their heatbath values (refresh
-// is called once). The forward and backward legs
-// call the same Integrator::integrate, whose step is palindromic (MinimumNorm2, ForceGradient,
-// nested levels), so with flipped momenta it runs the forward sequence in reverse. Smearing is
-// a function of the thin links only (stout chain rule, and the batched pullback of
-// HASEN_GRID_BATCH_SMEAR sums the same terms in a fixed order); before the backward leg the
-// smeared fields are recomputed from U1 as refresh() does from U0 before the forward leg
-// (integrate ends with a reunitarisation after its last set_Field).
+// is called once). The forward and backward legs call the same Integrator::integrate, whose
+// step is palindromic (MinimumNorm2, ForceGradient, nested levels), so with flipped momenta it
+// runs the forward sequence in reverse. Smearing is a function of the thin links only (stout
+// chain rule, and the batched pullback of HASEN_GRID_BATCH_SMEAR sums the same terms in a fixed
+// order); before the backward leg the smeared fields are recomputed from U1 as refresh() does
+// from U0 before the forward leg (integrate ends with a reunitarisation after its last
+// set_Field).
 //
 // HASEN_GRID_REVERSIBILITY_MG_REBUILD=1 (needs the Grid-MG hierarchy): at the turning point the
 // driver's hook also marks the hierarchy for a soft-tier action (GRID_MG_SOFT_ACTION: a rebuild
@@ -63,10 +61,10 @@
 //   dH_fwd = H1 - H0 (the trajectory's dH), ddH = H2 - H0 (signed; Chroma prints |ddH|), split
 //   into ddKE = KE2 - KE0 and ddPE = ddH - ddKE.
 //
-// Switch off (unset, empty or 0): this file is not used; the driver calls
-// HybridMonteCarlo::evolve as before. The loop below repeats HybridMonteCarlo::evolve and
-// evolve_hmc_step (Grid/qcd/hmc/HMC.h) line for line, with the same
-// log lines, so the forward leg prints and computes exactly what a run without the test does.
+// Switch off (unset, empty or 0): this file is not used; the driver calls Grid's
+// HybridMonteCarlo::evolve. The loop below repeats HybridMonteCarlo::evolve and evolve_hmc_step
+// (Grid/qcd/hmc/HMC.h) line for line, with the same log lines, so the forward leg prints and
+// computes exactly what a run without the test does.
 // PerformRandomShift is not repeated: the driver sets it false and HMC.h compiles it out.
 
 #pragma once
@@ -99,7 +97,6 @@ struct HmcReversibilitySwitches {
     if (s == "0") return false;
     std::cerr << name << "=" << v << ": must be 0 or 1." << std::endl;
     exit(EXIT_FAILURE);
-    return false;
   }
   static HmcReversibilitySwitches FromEnv()
   {

@@ -34,7 +34,8 @@ Author: Peter Boyle <pboyle@bnl.gov>
 #endif
 // GRID_CUDA: batched LU inversion lives in cuBLAS (getrfBatched/getriBatched);
 //            cublas_v2.h already included via BatchedBlas.h.  The single large
-//            matrix (inverseLU) uses cuSOLVER's blocked LU: link -lcusolver.
+//            matrix (inverseLU) uses cuSOLVER's blocked LU: link -lcusolver
+//            (configure.ac adds it to LIBS for --enable-accelerator=cuda).
 #ifdef GRID_CUDA
 #include <cusolverDn.h>
 #endif

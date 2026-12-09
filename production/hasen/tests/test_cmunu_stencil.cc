@@ -1,7 +1,10 @@
-// test_cmunu_stencil.cc  (acceptance test of the clover insertion variants)
+// test_cmunu_stencil.cc  (acceptance test of the clover insertion variants, padded stout
+//                         smearing and maxLocalNorm2)
 //
 // Standalone check of hasen/clover_cmunu.h against the stock clover insertion
-// WilsonCloverHelpers<WilsonImplR>::Cmunu (the 31-Cshift chain) it replaces, before any HMC run.
+// WilsonCloverHelpers<WilsonImplR>::Cmunu (the 31-Cshift chain) it replaces, of
+// hasen/padded_stout.h against the stock stout smearing, and of Grid's maxLocalNorm2, before any
+// HMC run ("the driver" below: production/hasen/gen_qcd_hasenbusch_tune_compact_schur.cc).
 // Random SU(3) links (scaled by -0.5, the operator's doubled-link normalisation; irrelevant to
 // the algebra) and six random gaussian colour-matrix lambdas, one per unordered pair as the
 // callers build them. For all 12 ordered (mu,nu):
@@ -15,13 +18,16 @@
 //      SmearedConfiguration, smeared links and smeared_force of a random force, 1 and 2 levels.
 //   6. Grid's maxLocalNorm2 (a device maximum per outer site) vs a host site-by-site loop.
 // Expect max |diff| = 0 for both stages (bit-identical; stage 2 through its Opaque barriers).
-// PASS needs stage 1 exact, |ref| > 0, no NaN, and stage 2 within 1e-14 relative on every
-// force_mu (the bound if not exact; the line says "(exact)" when max |diff| = 0).
+// PASS needs stage 1 exact, |ref| > 0, no NaN, stage 2 within 1e-14 relative on every force_mu
+// (the bound if not exact; the line says "(exact)" when max |diff| = 0), and checks 5 and 6 as
+// their sections state (5: rel <= 1e-14 and the padded path taken; 6: equal maxima).
 // Timings (s per 12-pair pass, mean of --reps): chain, full miss, full hit, lean miss, lean hit,
 // stage 2 with a link miss and a link hit.
-// Comms timing for stage 2: one Cshift of a
-// colour-matrix field per direction and sign, vs one PaddedCell Exchange / ExchangePeriodic at
-// depth 1 and 2, and the GeneralLocalStencil table build for the 27-point depth-1 footprint.
+// Comms timing for stage 2 (COMMS lines): one Cshift of a colour-matrix field per direction and
+// sign, vs one PaddedCell Exchange / ExchangePeriodic at depth 1 and 2, and the build time of a
+// GeneralLocalStencil table of 27 entries on the depth-1 padded grid (all 27 are the zero shift:
+// it times a table of that size, not the 27-point neighbour footprint). Timings only, apart from
+// one check that PASS needs: Extract of the exchanged padded field gives the field back exactly.
 //
 // Usage (4 GPUs, one rank per GPU):
 //   test_cmunu_stencil --grid 16.16.16.48 --mpi 1.1.2.2 [--reps 3]
@@ -151,7 +157,7 @@ int main(int argc, char **argv)
     const Coordinate mpi = GridDefaultMpi();
     GridCartesian Grid_(latt, GridDefaultSimd(Nd, vComplex::Nsimd()), mpi);
     const bool boss = Grid_.IsBoss();
-    if (boss) std::cout << "RUN test_cmunu latt " << latt << " mpi " << mpi << " reps " << reps << std::endl;
+    if (boss) std::cout << "RUN test_cmunu_stencil latt " << latt << " mpi " << mpi << " reps " << reps << std::endl;
 
     GridParallelRNG pRNG(&Grid_);
     pRNG.SeedFixedIntegers(std::vector<int>({27, 18, 28, 18}));
@@ -306,6 +312,7 @@ int main(int argc, char **argv)
                     << " Exchange_ms=" << t_ex / 1e3 << " ExchangePeriodic_ms=" << t_exp / 1e3
                     << " extract_roundtrip_max_abs_diff=" << ex_ok << std::endl;
         if (depth == 1) {
+          // 27 copies of the zero shift: the table build time for 27 entries (file header).
           std::vector<Coordinate> shifts;
           for (int i = 0; i < 27; i++) shifts.push_back(Coordinate(Nd, 0));
           t0 = usecond();

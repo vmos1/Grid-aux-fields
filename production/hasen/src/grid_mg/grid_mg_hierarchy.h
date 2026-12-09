@@ -1,23 +1,23 @@
-// grid_mg_hierarchy.h  (the fp32 three-level multigrid as a rung solver)
+// grid_mg_hierarchy.h  (the fp32 three-level multigrid hierarchy of the rung solvers)
 //
 // GridMGHierarchy: the fp32 three-level multigrid preconditioner of the HMC's light-quark ratio
 // rungs, built on ONE fp32 compact-clover operator (the donor mass) and used by fp64 outer
 // solves of the rungs' Schur operators. One hierarchy per donor mass; rungs that share it use
-// it unchanged. The coarse levels are upstream Grid's current multigrid classes.
+// it unchanged. The coarse levels are Grid's multigrid library classes.
 //
 // Who does what:
 //   this class           the gauge field (fp64 U -> persistent fp32 copy -> opF), generations,
 //                        gauge fingerprints, the state of the two rebuild tiers, and the level-1
 //                        near-null vectors: GCR inverse iteration from Gaussian noise on the fp32
-//                        Schur operator (ProbeMG::create_subspace_gcr, mg_solvers.h) into an
+//                        Schur operator (GridMG::create_subspace_gcr, mg_solvers.h) into an
 //                        Aggregation, then gamma5-doubled (QUDA's spin_block_size 2);
-//   UpstreamMGHierarchy  everything coarser, from upstream Grid's classes (mg_upstream_hierarchy.h):
+//   UpstreamMGHierarchy  everything coarser, from Grid's library classes (mg_upstream_hierarchy.h):
 //                        both coarse operators (MultiGeneralCoarsenedOperator), the transfers
 //                        (MultiRHSBlockProject), the level-2 near-null vectors, the dense
 //                        (DenseCoarseMatrix) and/or GCR coarsest level, the V-cycles, the
 //                        fp64/fp32 seam, and the outer fp64 Krylov the rung solvers call
 //                        (Levels().OuterSolve, from GridMGSchurSolver).
-// Every numerical setting is GridMGParams' (grid_mg_params.h, GMG3 recipe by default).
+// Every numerical setting is GridMGParams' (grid_mg_params.h; its defaults unless overridden).
 //
 //   SetGauge(U)  fp64 U -> persistent fp32 UmuF (persistent precision-change map), then
 //                opF.ImportGauge(UmuF); ++generation. A hierarchy that is not built yet, or has
@@ -100,8 +100,9 @@ struct GridMGChainOptions {
 
 class GridMGHierarchy {
  public:
-  // The driver's WCF_f (gen_qcd_hasenbusch_tune_compact_schur.cc): the only instantiation
-  // libGrid provides for the compact clover operator.
+  // The driver's WCF_f (gen_qcd_hasenbusch_tune_compact_schur.cc): the fp32 compact clover
+  // operator with CompactCloverHelpers, one of the instantiations libGrid provides (the other
+  // uses CompactExpCloverHelpers).
   typedef CompactWilsonCloverFermion<WilsonImplF, CompactCloverHelpers<WilsonImplF>> WCF_f;
   // The operator the HMC ratio action solves (SchurDifferentiableOperator is a
   // SchurDiagMooeeOperator): Mpc = M_oo - M_oe M_ee^-1 M_eo on the Odd checkerboard.
@@ -204,10 +205,11 @@ class GridMGHierarchy {
               << GridMGParams::CoordinateString(GridF_->GlobalDimensions())
               << " | upstream Grid multigrid classes, coarsest level:"
               << (chains.dense ? " dense" : "") << (chains.gcr ? " gcr" : "") << std::endl;
-    // Tallies into counts_, so the solve log's vcycle_applies keep their meaning.
+    // Its solve chains tally their operator applications into counts_ (the per-solve log
+    // line's vcycle_applies, GridMGSchurSolver).
     upstream_.reset(new UpstreamMGHierarchy(schurF_, GridF_, RBGridF_, chains.rbGridD, cb_,
                                             params_, chains.dense, chains.gcr,
-                                            name_ + " upstream", &counts_));
+                                            name_ + " upstream", counts_));
     if (!params_.RefreshModesSet().empty())
       std::cout << GridLogMessage << Tag() << "refresh modes: " << params_.RefreshModesSet()
                 << (params_.RefreshReachable()
@@ -234,11 +236,6 @@ class GridMGHierarchy {
   // with the generation it produced. Call before the first SetGauge (the driver does, when it
   // builds the heatbath solvers); an earlier untracked generation simply never matches.
   void TrackGauge() { track_gauge_ = true; }
-  bool TracksGauge() const { return track_gauge_; }
-  // True iff the current generation's import was of a field with U's fingerprint AND opF still
-  // holds the links that import produced (another importer into the same fp32 operator, e.g. a
-  // mixed-CG heatbath on the rung below, is detected by the second check).
-  bool Carries(const LatticeGaugeField &U) const { return Carries(GaugeTraceFingerprint(U)); }
   // Import U unless the current generation already carries it. Returns true if it imported.
   bool SetGaugeIfNew(const LatticeGaugeField &U)
   {
@@ -274,8 +271,9 @@ class GridMGHierarchy {
     build_reason_.clear();
 
     // GRID_MG_MEM_LOG=2: before and after the previous levels are freed (action #k's "start"
-    // against action #k-1's "end" is what the solves in between left behind). Numbered by setup
-    // action (= by build when no refresh mode is on).
+    // against action #k-1's "end" is what the solves in between left behind). The number is the
+    // setup action's (builds, recoarsens and refreshes counted together), although the line's
+    // label says "MEMLOG build" (GridMGMemLog).
     if (p.mem_log >= 2) MemLog(actions_ + 1, "start");
     DestroyLevels();
     ++builds_;
@@ -297,10 +295,9 @@ class GridMGHierarchy {
       else
         local.reset(new Subspace1Half(Coarse1F_.get(), RBGridF_, cb_));
       Subspace1Half &Agg = raw1_ ? *raw1_ : *local;
-      ProbeMG::create_subspace_gcr(*rngF_, schurF_, Agg, kNbasis, p.subspace_tol,
-                                   p.subspace_rounds, p.subspace_mmax, p.subspace_nstep,
-                                   p.subspace_maxiter, /*use_fast_gcr=*/true, /*quiet=*/true,
-                                   /*relax=*/false, /*from_subspace=*/false, inner_verbose);
+      GridMG::create_subspace_gcr(*rngF_, schurF_, Agg, kNbasis, p.subspace_tol,
+                                  p.subspace_rounds, p.subspace_mmax, p.subspace_nstep,
+                                  p.subspace_maxiter, /*from_subspace=*/false, inner_verbose);
       // gamma5 chirality doubling, as Test_general_coarse_wilson.cc (QUDA spin_block_size 2).
       Gamma G5(Gamma::Algebra::Gamma5);
       for (int b = 0; b < kNbasis; ++b) {
@@ -312,14 +309,13 @@ class GridMGHierarchy {
     const double t1 = Sync();
     if (p.mem_log >= 2) MemLog(actions_, "level-1-vectors");
 
-    // ---- every coarser level: upstream's classes from these vectors ----------------------
+    // ---- every coarser level: Grid's library classes from these vectors -----------------
     upstream_->Build(UV_->subspace);
-    UV_.reset();  // the upstream transfer holds the basis (BLAS store): one copy, not two
+    UV_.reset();  // the level-1 transfer holds the basis (BLAS store): one copy, not two
     const double tu = Sync();
     built_ = true;
     needs_build_ = false;
     rebuild_pending_ = false;
-    built_generation_ = generation_;
     NoteSetupDone(GridMGParams::kRebuild);
     last_setup_s_ = (tu - t0) / 1.0e6;
     const UpstreamMGHierarchy::BuildTimes &bt = upstream_->Times();
@@ -337,8 +333,8 @@ class GridMGHierarchy {
   // no hierarchy or one is due (first solve, GRID_MG_TRAJ_RESET); else the soft tier's action
   // (SoftAction); else a scheduled recoarsen (GRID_MG_RECOARSEN_EVERY). With
   // GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0 and the other refresh switches at their
-  // defaults this reduces to `if (!Built() || NeedsBuild()) Build();`: a soft trigger is then
-  // a rebuild at the first solve after the next SetGauge.
+  // defaults this reduces to `if (!built_ || needs_build_ || soft_due_) Build();`: a soft
+  // trigger is then a rebuild at the first solve after the next SetGauge.
   void Prepare()
   {
     // GRID_MG_DIAG_HMC: the state of opF before and after the action that is due.
@@ -440,11 +436,7 @@ class GridMGHierarchy {
     return *upstream_;
   }
   int Generation() const { return generation_; }
-  bool Built() const { return built_; }
-  // A setup action is due before the next solve (Prepare runs it).
-  bool NeedsBuild() const { return needs_build_ || soft_due_ || recoarsen_due_; }
   bool RebuildPending() const { return rebuild_pending_; }
-  int BuiltGeneration() const { return built_generation_; }
   int Builds() const { return builds_; }
   int Recoarsens() const { return recoarsens_; }
   int Refreshes() const { return refreshes_; }
@@ -467,15 +459,15 @@ class GridMGHierarchy {
   }
   double LastSetupSeconds() const { return last_setup_s_; }
   int Checkerboard() const { return cb_; }
-  const std::string &Name() const { return name_; }
   const GridMGParams &Params() const { return params_; }
-  const ProbeMG::OpCounts &Counts() const { return counts_; }
+  const GridMG::OpCounts &Counts() const { return counts_; }
 
  private:
   std::string Tag() const { return "[GridMG " + name_ + "] "; }
   // GRID_MG_MEM_LOG: one device memory line (collective over GridF_'s ranks, see GridMGMemLog).
-  // The number is the setup action's (builds, recoarsens and refreshes counted together); a
-  // rebuild ends with "end", a recoarsen with "end-recoarsen", a refresh with "end-refresh".
+  // The number after the line's "MEMLOG build" label is the setup action's (builds, recoarsens
+  // and refreshes counted together); a rebuild ends with "end", a recoarsen with
+  // "end-recoarsen", a refresh with "end-refresh".
   void MemLog(int action, const char *where)
   {
     GridMGMemLog(GridF_, Tag(), action, where, upstream_ ? upstream_->DeviceBytes() : 0);
@@ -530,7 +522,7 @@ class GridMGHierarchy {
       Recoarsen(why.str());
     }
   }
-  // One log line's worth of the upstream classes' split of the last Recoarsen.
+  // One log line's worth of UpstreamMGHierarchy's time split of the last Recoarsen.
   std::string RecoarsenSplit() const
   {
     const UpstreamMGHierarchy::BuildTimes &bt = upstream_->Times();
@@ -541,7 +533,7 @@ class GridMGHierarchy {
     os << ", level-2 coarsen " << bt.l2_coarsen << " s, dense bottom " << bt.dense << " s";
     return os.str();
   }
-  // recoarsen: the level-1 basis kept (it lives in the upstream projector), every coarse
+  // recoarsen: the level-1 basis kept (it lives in the level-1 projector), every coarse
   // operator rebuilt in place from the current gauge field; the level-2 vectors regenerated,
   // or kept with GRID_MG_KEEP_LEVEL2. No vector generation on the fine level.
   void Recoarsen(const std::string &reason)
@@ -573,10 +565,9 @@ class GridMGHierarchy {
     if (p.mem_log >= 2) MemLog(actions_ + 1, "start");
     ++actions_;
     const double t0 = Sync();
-    ProbeMG::create_subspace_gcr(*rngF_, schurF_, *raw1_, kNbasis, p.subspace_tol,
-                                 p.refresh_rounds, p.subspace_mmax, p.subspace_nstep,
-                                 p.subspace_maxiter, /*use_fast_gcr=*/true, /*quiet=*/true,
-                                 /*relax=*/false, /*from_subspace=*/true, inner_verbose);
+    GridMG::create_subspace_gcr(*rngF_, schurF_, *raw1_, kNbasis, p.subspace_tol,
+                                p.refresh_rounds, p.subspace_mmax, p.subspace_nstep,
+                                p.subspace_maxiter, /*from_subspace=*/true, inner_verbose);
     std::vector<LatticeFermionF> basis;  // scratch, consumed by the coarsening
     basis.reserve(2 * kNbasis);
     Gamma G5(Gamma::Algebra::Gamma5);
@@ -651,6 +642,9 @@ class GridMGHierarchy {
     fp_links_ = GaugeTraceFingerprint(opF_.Umu);
     fp_generation_ = generation_;
   }
+  // True iff the current generation's import was of a field with fingerprint fpU AND opF still
+  // holds the links that import produced (another importer into the same fp32 operator, e.g. a
+  // mixed-CG heatbath on the rung below, is detected by the second check).
   bool Carries(const GaugeFingerprint &fpU) const
   {
     // The generation check: a fingerprint recorded for an older generation (an untracked
@@ -662,7 +656,7 @@ class GridMGHierarchy {
 
   void DestroyLevels()
   {
-    // The upstream level objects reference only schurF_ and counts_ (fixed members).
+    // The coarse level objects reference only schurF_ and counts_ (fixed members).
     if (upstream_) upstream_->Release();
     UV_.reset();
     raw1_.reset();
@@ -682,13 +676,13 @@ class GridMGHierarchy {
   std::unique_ptr<precisionChangeWorkspace> ws_gauge_;
   GridBase *ws_gauge_in_ = nullptr;
   SchurOpF schurF_;
-  ProbeMG::OpCounts counts_;
+  GridMG::OpCounts counts_;
   // Grids made once in its constructor, levels by its Build. After schurF_ and counts_, which
   // it references, so it is destroyed before them.
   std::unique_ptr<UpstreamMGHierarchy> upstream_;
 
   // ---- made and freed by Build() ----
-  std::unique_ptr<Subspace1> UV_;  // the gamma5-doubled level-1 vectors, until upstream copies them
+  std::unique_ptr<Subspace1> UV_;  // gamma5-doubled level-1 vectors, until upstream_ copies them
   // The raw (un-doubled) level-1 vectors, kept from build to build only when a refresh can
   // happen (GridMGParams::RefreshReachable): the refresh's warm start.
   std::unique_ptr<Subspace1Half> raw1_;
@@ -698,9 +692,8 @@ class GridMGHierarchy {
   bool needs_build_ = false;
   bool rebuild_pending_ = false;
   int generation_ = 0;
-  int built_generation_ = -1;
   int builds_ = 0;
-  int actions_ = 0;  // setup actions (builds, recoarsens, refreshes), for the MEMLOG lines
+  int actions_ = 0;  // setup actions (builds, recoarsens, refreshes): the MEMLOG line number
   double last_setup_s_ = 0.0;
   std::string build_reason_;
   // Refresh modes: what Prepare runs next, and the last action (escalation, schedule).

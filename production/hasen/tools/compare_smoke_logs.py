@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Compare two HMC driver logs from identical-knob runs (e.g. two Grid builds).
 
-Extracts, per monomial, the first NSAMPLES "Force average" values in order of
-appearance, the trajectory-average FORCES line, Total H before/after and dH, and
-the Plaquette lines, and prints relative differences |a-b|/max(|a|,|b|).
+Extracts, per monomial of log A, the first N "Force average" values in order of
+appearance (N = --samples, default 3); every "FORCES traj=" line (printed for
+information, not judged); Total H before/after and dH of the LAST trajectory in each
+log (a later line overwrites an earlier one); and every "Plaquette: [ n ]" line, paired
+in order. Prints relative differences |a-b|/max(|a|,|b|); dH is compared absolutely,
+|dH_a - dH_b| / max(|H_before_a|, 1).
 
 Usage: compare_smoke_logs.py <log_a> <log_b> [--samples N] [--tol-force 1e-9]
                              [--tol-dh 1e-6] [--tol-plaq 1e-8]

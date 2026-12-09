@@ -1,15 +1,11 @@
 // grid_mg_params.h  (parameters of the multigrid rung solver)
 //
-// Every tunable of the Grid multigrid rung solver (GridMGHierarchy and the upstream-class
-// levels it builds, mg_upstream_hierarchy.h). The hierarchy coarsens SchurDiagMooeeOperator,
-// the operator the HMC action solves.
+// Every tunable of the Grid multigrid rung solver (GridMGHierarchy and the coarse levels it
+// builds from Grid's library classes, mg_upstream_hierarchy.h). The hierarchy coarsens
+// SchurDiagMooeeOperator, the operator the HMC action solves.
 //
-// GRID_MG_PROJECT_MODE, GRID_MG_PERSISTENT_TEMPS and GRID_MG_PERSISTENT_PRECCHANGE no longer
-// exist; setting one aborts like any other unknown GRID_MG_* name.
-//
-// The defaults are the recipe Recipe() calls GMG3. It differs from the one it calls best2 only
-// in the fine post-smoother, 4 GCR steps instead of 8: more outer iterations, each cheaper.
-// GRID_MG_SMOOTHER_NSTEP=8 gives best2.
+// The fine post-smoother defaults to 4 GCR steps; GRID_MG_SMOOTHER_NSTEP=8 is the variant with
+// fewer outer iterations, each dearer. Recipe() names both (the banner's "recipe" field).
 //
 // GridMGParams::from_env() is the ONLY place in the grid_mg/ code that reads the environment.
 // Unset variable = the default below. A malformed value, or a GRID_MG_* variable this file
@@ -43,9 +39,9 @@ constexpr int kNbasis2 = 32;
 
 struct GridMGParams {
   // ---- compile-time (documented here, not settable) ----
-  static constexpr int nbasis = kNbasis;    // level-1 null vectors (48 coarse dof)
+  static constexpr int nbasis = kNbasis;    // level-1 null vectors (2*nbasis coarse dof)
   static constexpr int nbasis2 = kNbasis2;  // level-2 null vectors
-  // ---- coarse stencils (upstream's NonLocalStencilGeometry4D: shifts in {-1,0,1}^4 with at
+  // ---- coarse stencils (Grid's NonLocalStencilGeometry4D: shifts in {-1,0,1}^4 with at
   // most `hops` nonzero entries) ----
   // GRID_MG_STENCIL (level 1) / GRID_MG_STENCIL2 (level 2) = nearest | exact.
   //   nearest (default, hops 1 = NearestStencilGeometry4D, 9 points):
@@ -81,7 +77,7 @@ struct GridMGParams {
   RealD smoother_tol = 0.1;     // GRID_MG_SMOOTHER_TOL
   int smoother_maxiter = 1;     // GRID_MG_SMOOTHER_MAXITER
   int smoother_mmax = 1;        // GRID_MG_SMOOTHER_MMAX
-  // 4 fine post-smoother steps (8 = the recipe Recipe() calls best2, see the file header).
+  // 4 fine post-smoother steps (8 = the variant of the file header).
   int smoother_nstep = 4;       // GRID_MG_SMOOTHER_NSTEP
 
   // ---- level 1: PGCR solve on the coarse Mpc + coarse_shift ----
@@ -118,10 +114,10 @@ struct GridMGParams {
   RealD rsd_tol_factor = 8.0;  // GRID_MG_RSD_TOL_FACTOR
 
   // ---- refresh modes ----
-  // Three ways to renew the setup on a new
-  // gauge field, by strength: recoarsen (vectors kept, coarse operators rebuilt), refresh (the
-  // level-1 vectors improved from the old ones by warm inverse iteration, then everything
-  // coarsened again), rebuild (the cold build from noise). The hard tier always rebuilds.
+  // Three ways to renew the setup on a new gauge field, by strength: recoarsen (vectors kept,
+  // coarse operators rebuilt), refresh (the level-1 vectors improved from the old ones by warm
+  // inverse iteration, then everything coarsened again), rebuild (the cold build from noise).
+  // The hard tier always rebuilds.
   // Default: a refresh on the soft trigger (soft_action) and a cold rebuild at the start of
   // every trajectory (traj_reset). GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0 gives the
   // behaviour without the modes (a rebuild on the soft trigger, the setup carried from one
@@ -148,14 +144,17 @@ struct GridMGParams {
 
   // ---- setup RNG and logging ----
   int seed = 4711;  // GRID_MG_SEED  the setup RNGs are reseeded from it at EVERY build
-  // GRID_MG_VERBOSE: 0 = rebuild notices and hard-tier events only; 1 = + one line per Mpc
-  // solve and the setup timing split; 2 = + the outer GCR's per-step log; 3 = + the inner
-  // solvers' per-step logs (null-vector GCR, smoothers, coarse solves; very long).
+  // GRID_MG_VERBOSE: 0 = the banners, one line per setup action (build, recoarsen, refresh) with
+  // its timing split, and the hard-tier events; 1 = + one line per Mpc solve, the soft-tier
+  // "pending" notice and the heatbath's import notice (GridMGSchurSolver); >= 3 = + the per-step
+  // log of the level-1 null-vector GCR (very long). 2 prints what 1 does. The per-step logs of
+  // Grid's PGCR solvers (the outer solve, smoothers, coarse solves, level-2 vector generation)
+  // are muted at every level.
   int verbose = 1;
   // GRID_MG_MEM_LOG: device memory lines (GridMGMemLog, mg_upstream_hierarchy.h), logging only.
   // 0 = none; 1 = one line at the end of every setup action (rebuild, recoarsen, refresh); 2 = +
-  // the action's sub-steps. Not part of
-  // the recipe (Values, Recipe): it changes what is printed, never what is computed.
+  // the action's sub-steps. Not part of the recipe (Values, Recipe): it changes what is
+  // printed, never what is computed.
   int mem_log = 0;
   // GRID_MG_DIAG_HMC (0/1, test-only): MGDIAG lines at every import into the hierarchy's fp32
   // operator, every setup action and every rung solve (gauge fingerprints, whether the operator
@@ -175,19 +174,19 @@ struct GridMGParams {
     return s;
   }
 
-  // Which recipe the effective values are: the GMG3 defaults, best2 (GMG3 with the 8-step fine
-  // smoother), or anything else. GRID_MG_VERBOSE is logging, not recipe, and is ignored. The
-  // refresh-mode switches are part of the values, so a run with GRID_MG_SOFT_ACTION=rebuild
-  // GRID_MG_TRAJ_RESET=0 is "custom".
+  // Which recipe the effective values are: the defaults, the defaults with the 8-step fine
+  // post-smoother, or anything else ("custom"). GRID_MG_VERBOSE is logging, not recipe, and is
+  // ignored. The refresh-mode switches are part of the values, so a run with
+  // GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0 is "custom".
   std::string Recipe() const
   {
     GridMGParams d;
     d.verbose = verbose;
     const std::string mine = Values();
-    if (mine == d.Values()) return "GMG3 (best2 + 4-step fine post-smoother, the default)";
+    if (mine == d.Values()) return "default (4-step fine post-smoother)";
     d.smoother_nstep = 8;
-    if (mine == d.Values()) return "best2 (GMG3 with GRID_MG_SMOOTHER_NSTEP=8)";
-    return "custom (GMG3 defaults + GRID_MG_* overrides)";
+    if (mine == d.Values()) return "default with GRID_MG_SMOOTHER_NSTEP=8";
+    return "custom (defaults + GRID_MG_* overrides)";
   }
 
   // One line with the recipe name and every effective value, for the driver's [Ladder] banner

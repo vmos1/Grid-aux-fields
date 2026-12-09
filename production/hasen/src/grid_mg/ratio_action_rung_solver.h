@@ -2,12 +2,14 @@
 // ratio_action_rung_solver.h
 //
 // Wires a rung solver (a RungSolverBase: GridMGSchurSolver, grid_mg_schur_solver.h, or
-// MixedPrecCGRungSolver, mixed_cg_rung_solver.h) into
-// the carried TwoFlavourSchurCloverRatioAction's DerivativeSolver/ActionSolver slots. Both act
-// on Mpc(DenOp), the lighter mass of the rung. HeatbathSolver acts on Vpc(NumOp), the heavier
-// operator, and is normally the plain Grid CG; it must NOT go through a solver built for DenOp's
-// mass. If the caller passes a RungSolverBase built at NumOp's mass as heatbath_cg, its SetGauge
-// is kept in sync too (detected by dynamic_cast; null for the plain CG).
+// MixedPrecCGRungSolver, mixed_cg_rung_solver.h) into the DerivativeSolver/ActionSolver slots of
+// Grid's TwoFlavourSchurCloverRatioAction. Both act on Mpc(DenOp), the lighter mass of the rung.
+// HeatbathSolver acts on Vpc(NumOp), the heavier operator: the plain Grid CG, or a
+// RungSolverBase that solves on the linop it is given, so its result is Vpc's whatever mass
+// helps it (a GridMGSchurSolver, whose multigrid preconditioner is at the hierarchy's donor
+// mass, grid_mg_schur_solver.h; a MixedPrecCGRungSolver built on NumOp). If heatbath_cg is a
+// RungSolverBase, its SetGauge is kept in sync too (detected by dynamic_cast; null for the plain
+// CG).
 //
 // Overrides refresh/S/deriv only to call solver.SetGauge(U) BEFORE delegating to the base, so the
 // solver's own gauge-dependent state (the multigrid's fp32 operator) sees the same U that the
@@ -57,14 +59,14 @@ class TwoFlavourSchurCloverRatioActionRungSolver
 };
 
 // ---------------------------------------------------------------------------------------------
-// A ratio rung whose deriv and S keep the plain
-// Grid CG solvers of the default route (separate DS and AS objects, i.e. the base's 4-argument
-// behaviour: CG_deriv at cg_tol_drv, CG_action at cg_tol_act) while its HeatbathSolver is a
-// RungSolverBase with gauge-dependent state (the driver's HASEN_GRID_MIXED_CG_HEATBATH_RUNGS
-// on a rung in neither HASEN_GRID_MG_RUNGS nor HASEN_GRID_MIXED_CG_RUNGS). The one-solver
-// wrapper above cannot serve here: it would put S on the deriv solver. Only refresh() is
-// overridden, to call heatbath.SetGauge(U) before Base::refresh (the only solve of refresh is
-// the heatbath's); S and deriv are the base's, untouched.
+// A ratio rung whose deriv and S keep the plain Grid CG solvers of the default route (separate
+// DS and AS objects, i.e. the base's 4-argument behaviour: CG_deriv at cg_tol_drv, CG_action at
+// cg_tol_act) while its HeatbathSolver is a RungSolverBase with gauge-dependent state (the
+// driver's HASEN_GRID_MIXED_CG_HEATBATH_RUNGS on a rung in neither HASEN_GRID_MG_RUNGS nor
+// HASEN_GRID_MIXED_CG_RUNGS). The one-solver wrapper above cannot serve here: it would put S on
+// the deriv solver. Only refresh() is overridden, to call heatbath.SetGauge(U) before
+// Base::refresh (the only solve of refresh is the heatbath's); S and deriv are the base's,
+// untouched.
 template <class Impl, class FermionOp = WilsonCloverFermion<Impl, CloverHelpers<Impl>>>
 class TwoFlavourSchurCloverRatioActionHeatbathRung
     : public TwoFlavourSchurCloverRatioAction<Impl, FermionOp> {

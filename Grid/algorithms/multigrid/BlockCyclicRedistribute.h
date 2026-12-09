@@ -207,8 +207,8 @@ public:
 
     std::vector<int64_t> rows, cols, roff, coff;
     // The process's persistent transfer buffers (BlockCyclicSumma.h), grown below as needed:
-    // made here per call, each was new memory to MPI at every inverse, kept by the peers' IPC
-    // handles after the free.
+    // made here per call, each would be new memory to MPI at every inverse, kept by the peers'
+    // IPC handles after the free.
     deviceVector<DenseInverseScalar> &sbuf = BlockCyclicCommsBuffers::Reserve(0, 1);
     deviceVector<DenseInverseScalar> &rbuf = BlockCyclicCommsBuffers::Reserve(1, 1);
 

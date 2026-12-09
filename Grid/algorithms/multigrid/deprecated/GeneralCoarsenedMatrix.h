@@ -132,14 +132,14 @@ public:
     {
       int npoint = _geom.npoint;
     }
-    // Each link field constructed in place. _A.resize(npoint,CoarseGrid) built one field and
-    // copied it npoint times; the copy kernel of an nbasis x nbasis matrix field holds two site
+    // Each link field constructed in place. _A.resize(npoint,CoarseGrid) would build one field
+    // and copy it npoint times; the copy kernel of an nbasis x nbasis matrix field holds two site
     // matrices per GPU thread, and CUDA keeps that stack reservation, for every thread of the
-    // device, for the rest of the run. A new Lattice is not initialised, so the copies only
-    // moved uninitialised memory: nothing else changes.
+    // device, for the rest of the run. A new Lattice is not initialised, so such copies would
+    // only move uninitialised memory: the result is the same.
     _A.reserve(geom.npoint);
     for(int p=0;p<geom.npoint;p++) _A.emplace_back(CoarseGrid);
-    // _Adag (upstream, non-Hermitian operators only) built the same way.
+    // _Adag (non-Hermitian operators only) built the same way.
     if ( !hermitian ) {
       _Adag.reserve(geom.npoint);
       for(int p=0;p<geom.npoint;p++) _Adag.emplace_back(CoarseGrid);
@@ -632,8 +632,8 @@ public:
 
     std::vector<FineField>    phaV_batch(npoint, grid);
     std::vector<FineField>    MphaV_batch(npoint, grid);
-    // Checkerboard of the subspace, as above: upstream's batched loop replaced the single
-    // phaV and MphaV temporaries by these, so they take the checkerboard here.
+    // Checkerboard of the subspace, as above: the batched loop's phaV and MphaV temporaries
+    // take it too.
     for(int p=0;p<npoint;p++){
       phaV_batch[p].Checkerboard()  = V.subspace[0].Checkerboard();
       MphaV_batch[p].Checkerboard() = V.subspace[0].Checkerboard();
@@ -706,11 +706,11 @@ public:
       PopulateAdag();
     }
 
-    // A diagnostic print of norm2(_A[p]) for every point stood here. Its reduction kernel holds
+    // Keep the diagnostic print of norm2(_A[p]) below commented out: its reduction kernel holds
     // whole nbasis x nbasis site matrices in thread-local memory (55 KB per thread at nbasis 48,
     // fp32), and CUDA keeps the largest stack reservation any kernel has asked for, for every
     // thread the card can run, until the end of the program: several GB of device memory for one
-    // log line. Upstream has it commented out; keep it off.
+    // log line.
     //    for(int p=0;p<geom.npoint;p++){
     //      std::cout << " _A["<<p<<"] "<<norm2(_A[p])<<std::endl;
     //    }
@@ -725,16 +725,16 @@ public:
     std::cout << GridLogMessage<<"CoarsenOperator inv    "<<tinv<<" us"<<std::endl;
   }
 #endif  
-  // Was A = Cell.ExchangePeriodic(A). ExchangePeriodic copied its input once, and once more
-  // for every dimension that is not split over ranks (PaddedCell keeps the same grid there, so
-  // the "expansion" is a copy). The copy kernel of an nbasis x nbasis link field holds two site
+  // The coarse links padded in place, in the layout A = Cell.ExchangePeriodic(A) gives, without
+  // a copy kernel for the link type. Such a copy of an nbasis x nbasis link field holds two site
   // matrices in thread-local memory (37 KB per thread at nbasis 48), a stack reservation CUDA
   // keeps for every thread for the rest of the run. The link field is overwritten anyway: move
-  // it, and expand only the split dimensions with ExpandPeriodic's own steps for them (a new
-  // field on Cell.grids[d], Face_exchange into it), called here so that its copy branch is not
-  // even compiled for the link type. The same data lands on the same grids, so the result is
-  // bit-identical. (Upstream's ExchangePeriodic now skips the unsplit dimensions too, but it
-  // still compiles the copy branch for the link type.)
+  // it, and expand only the dimensions split over ranks with ExpandPeriodic's own steps for them
+  // (a new field on Cell.grids[d], Face_exchange into it), called here so that its copy branch is
+  // not even compiled for the link type. An unsplit dimension keeps the same grid, so there is
+  // nothing to do for it. The same data lands on the same grids, so the result is bit-identical
+  // to ExchangePeriodic's, which also skips the unsplit dimensions but compiles the copy branch
+  // for the link type.
   void ExchangeLinkField(CoarseMatrix &A){
     CoarseMatrix tmp = std::move(A);
     for(int d=0;d<tmp.Grid()->Nd();d++){

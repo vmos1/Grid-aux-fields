@@ -1,35 +1,32 @@
 #!/bin/bash
 # =============================================================================
-# forces16_puregrid.sh -- ONE FORCES_ONLY pass of the pure-Grid compact-Schur
-# driver (src/gen_qcd_hasenbusch_tune_compact_schur.cc) at 16^3x48 on one node
+# forces16_puregrid.sh -- ONE FORCES_ONLY pass of the compact-Schur
+# driver (production/hasen/gen_qcd_hasenbusch_tune_compact_schur.cc) at 16^3x48 on one node
 # (4 ranks), inside an EXISTING allocation: the plain force pass, or the stiffness
-# screen with FORCES_STIFFNESS=1 (driver FORCES_ONLY block, 2026-10-14; handoff
-# __docs/2026_10_14_handoff_stiffness_screen.md, step 1 item 7 = this gate).
+# screen with FORCES_STIFFNESS=1 (driver FORCES_ONLY block).
 # This script never allocates and never submits.
 #
-# Recipe = smoke16_puregrid.sh's, verbatim (same 16^3 config, ladder -0.245,-0.20,-0.10,
+# Recipe = smoke16_puregrid.sh's (same 16^3 config, ladder -0.245,-0.20,-0.10,
 # tail outer, 2 levels, seed 200, production tolerances, same comms flags), so that a
 # FORCES_STIFFNESS run with the same seed draws the same momenta and heatbath noise as
 # a smoke16 trajectory and its undisplaced forces equal that trajectory's first
-# update_P forces (the gate's comparison). The integrator knobs are inert in
+# update_P forces. The integrator knobs are inert in
 # FORCES_ONLY (the driver returns before the Integrator is built) but exported so the
 # [Ladder] / [Levels] banners and the ENV line match the trajectory's.
 #
 # Usage (one line):
 #   SLURM_JOB_ID=<id> BIN=<binary> RUN=<name> bash forces16_puregrid.sh
 # e.g. the plain pass:
-#   SLURM_JOB_ID=<id> BIN=<hb>/bin/..._stock_m10 RUN=fo16_m10 bash forces16_puregrid.sh
+#   SLURM_JOB_ID=<id> BIN=<binary> RUN=fo16 bash forces16_puregrid.sh
 # the stiffness screen, every direction, two displacements:
-#   SLURM_JOB_ID=<id> BIN=<hb>/bin/..._stock_m10 RUN=stiff16_m10 FORCES_STIFFNESS=1 FORCES_STIFF_DIRS=each,P FORCES_STIFF_EPS=1e-3,2e-3 bash forces16_puregrid.sh
-# The allocation (1 node) comes from `bash ~/.claude/bin/alloc_gpu.sh 1 <hours>` and is
-# released with `release_alloc.sh <id>` (machines/perlmutter.md).
+#   SLURM_JOB_ID=<id> BIN=<binary> RUN=stiff16 FORCES_STIFFNESS=1 FORCES_STIFF_DIRS=each,P FORCES_STIFF_EPS=1e-3,2e-3 bash forces16_puregrid.sh
 #
 # Caller overrides, read BEFORE the scrub of section 3 (everything else is hard-coded):
 #   FORCES_SAMPLES        default 1
 #   FORCES_STIFFNESS=1    the stiffness screen instead of the plain pass; its knobs
 #                         FORCES_STIFF_DIRS / _EPS / _ONESIDED / _ACTIONS / _GRAM pass
 #                         through with the driver's semantics (its comment block). The
-#                         binary must contain the FORCES_STIFFNESS string (m10 or later).
+#                         binary must contain the FORCES_STIFFNESS string (checked).
 #   HMC_SEED_OFFSET       default 200 (the smoke16 seed)
 #   MPI_GEOM              default 1.1.1.4; the Grid-MG route needs 1.1.2.2 (smoke16 s.7)
 #   HASEN_GRID_*, GRID_MG_*   routes and tunables, not scrubbed (as in smoke16);
@@ -38,7 +35,7 @@
 # FORCES_SKIP_* are not passed: the plain pass runs every monomial, the screen refuses them.
 #
 # Output: runs/<YYYY_M_D>_<RUN>/hmc.log (unpadded date). Line 1 is the ENV provenance
-# line; per the conventions entry of __docs/_SUM.md that line, not this script, is the
+# line: that line, not this script, is the
 # ground truth for what ran. Timeout 60 min (the screen with every direction and two
 # displacements is ~20 force evaluations per monomial: minutes at 16^3).
 # =============================================================================
@@ -68,7 +65,7 @@ FO_SEED=${HMC_SEED_OFFSET:-200}
 [[ "$FO_SEED" =~ ^[0-9]+$ ]] || die "HMC_SEED_OFFSET must be a non-negative integer, got '$FO_SEED'"
 [ -z "$FO_STIFF" ] || [ "$FO_STIFF" = 1 ] || die "FORCES_STIFFNESS must be 1 or unset, got '$FO_STIFF'"
 if [ -n "$FO_STIFF" ]; then
-  [ "$(grep -c -a -F FORCES_STIFFNESS "$BIN" || true)" -gt 0 ] || die "$BIN does not contain FORCES_STIFFNESS (a binary older than _stock_m10 would run the plain pass)"
+  [ "$(grep -c -a -F FORCES_STIFFNESS "$BIN" || true)" -gt 0 ] || die "$BIN does not contain FORCES_STIFFNESS (a binary without the stiffness screen would run the plain pass)"
 fi
 
 # The allocation must already exist; this script only attaches srun steps to it.
@@ -77,30 +74,26 @@ JOB_STATE=$(squeue -h -j "$SLURM_JOB_ID" -o %T 2>/dev/null | head -1)
 
 # ---- 2. Environment + loader check -------------------------------------------
 # machines/perlmutter.sh pins cray-mpich 9.0.1 + cudatoolkit 12.9 and sets LD_LIBRARY_PATH
-# from CRAY_LD_LIBRARY_PATH (without it: libcudart.so.13, exit 127; machines/perlmutter.md).
+# from CRAY_LD_LIBRARY_PATH (without it: libcudart.so.13, exit 127).
 # shellcheck source=/dev/null
 source "$WORKFLOW/machines/perlmutter.sh" || die "sourcing $WORKFLOW/machines/perlmutter.sh failed"
 set -u
 
 LDD_OUT=$(ldd "$BIN" 2>&1) || die "ldd failed on $BIN: $LDD_OUT"
 N_NOTFOUND=$(printf '%s\n' "$LDD_OUT" | grep -c 'not found' || true)
-N_QUDA=$(printf '%s\n' "$LDD_OUT" | grep -ci 'libquda' || true)
 if [ "$N_NOTFOUND" -ne 0 ]; then
   printf '%s\n' "$LDD_OUT" | grep 'not found' >&2
-  die "ldd reports $N_NOTFOUND unresolved librar(y/ies) for $BIN (see machines/perlmutter.md)"
+  die "ldd reports $N_NOTFOUND unresolved librar(y/ies) for $BIN (see the loader notes in machines/perlmutter.sh)"
 fi
-[ "$N_QUDA" -eq 0 ] || die "ldd shows libquda in $BIN; this launcher is for pure-Grid builds only"
 
 # ---- 3. Clear every knob this run does not set --------------------------------
 # Same families and the same HASEN_GRID_ / GRID_MG_ exemption as smoke16_puregrid.sh
 # (its section 3 explains each family). FORCES_* are cleared here and set in section 7.
 while read -r v; do
   unset "$v"
-done < <(compgen -e | grep -E '^(QUDA_|HASEN_|HMC_MG_|USE_HMC_MG$|FORCES_|CKPT_|TXQCD_|WCF_|LAMBDA_MN2$|INTEGRATOR_VERBOSE_MEM$|NO_METROP$|IMPORT_CFG$)' | grep -v -E '^(HASEN_GRID_|GRID_MG_)')
-N_QUDA_ENV=$(compgen -e | grep -c '^QUDA_' || true)
-[ "$N_QUDA_ENV" -eq 0 ] || die "QUDA_* variables still set after clearing"
+done < <(compgen -e | grep -E '^(HASEN_|FORCES_|CKPT_|WCF_|INTEGRATOR_VERBOSE_MEM$|NO_METROP$|IMPORT_CFG$)' | grep -v -E '^(HASEN_GRID_|GRID_MG_)')
 unset N_TRAJ
-# Production defaults (2026-10-02, smoke16 section 3): every validated speed-up ON unless
+# Production defaults (smoke16 section 3): every validated speed-up ON unless
 # the caller says otherwise (VAR=0); a binary that predates a switch runs without it.
 for v in HASEN_GRID_FUSED_CLOVER_FORCE HASEN_GRID_DEVICE_CB HASEN_GRID_BATCH_SMEAR HASEN_GRID_IMPORT_SKIP HASEN_GRID_SHARE_FIELDSTRENGTH HASEN_GRID_GPU_CLOVER_INV HASEN_GRID_CLOVER_STENCIL; do
   if [ -z "${!v:-}" ]; then
@@ -174,7 +167,7 @@ LOG=$RUN_DIR/hmc.log
 SELECT_GPU=$RUN_DIR/select_gpu
 printf '%s\n' \
   '#!/bin/bash' \
-  '# 1:1 local rank -> GPU + NUMA binding; copied from run_probe_grid_mg.sh' \
+  '# 1:1 local rank -> GPU + NUMA binding' \
   'export GPU=$SLURM_LOCALID' \
   'export NUMA=$SLURM_LOCALID' \
   'export CUDA_VISIBLE_DEVICES=$GPU' \
@@ -184,7 +177,7 @@ SRUN=(srun --jobid="$SLURM_JOB_ID" -N 1 -n "$NTASKS" --ntasks-per-node=4
       --gpus-per-task=1 --cpus-per-task=32 --cpu-bind=cores --gpu-bind=none
       --export=ALL --chdir="$RUN_DIR" ${SRUN_EXTRA:+$SRUN_EXTRA})
 
-# ---- 11. Gated NUMA binding (machines/perlmutter.md "Node binding") ---------------
+# ---- 11. Gated NUMA binding (smoke16 section 10) -----------------------------------
 if ! "${SRUN[@]}" "$SELECT_GPU" true; then
   die "NUMA gate failed: a local rank cannot bind its own NUMA domain; select_gpu would fail. Nothing was run (rundir $RUN_DIR)."
 fi
@@ -197,14 +190,14 @@ GRID_SHA=${GRID_HASH_LINE:0:40}
 GRID_SHA=${GRID_SHA:-unknown}
 case "$GRID_HASH_LINE" in *uncommit*) GRID_DIRTY=yes ;; *) GRID_DIRTY=no ;; esac
 
-printf 'ENV FORCES16_PUREGRID RUN=%s JOBID=%s BIN=%s BIN_SHA256=%s GRID_SHA=%s GRID_DIRTY=%s MODE=FORCES_ONLY FORCES_SAMPLES=%s FORCES_STIFFNESS=%s STIFF=%s LATT=%s MPI=%s NTASKS=%s IMPORT_CFG=%s SEED=%s MDSTEPS=%s TRAJL=%s INTEGRATOR=%s GAUGE_INNER_MULT=%s LADDER=%s TAIL_LEVEL=%s MASS_LIGHT=%s MASS_STRANGE=%s CSW=%s BETA=%s U0=%s STOUT_RHO=%s STOUT_NSMEAR=%s RAT=%s/%s/%s TOL_DRV=%s TOL_ACT=%s TOL_STRANGE=%s QUDA_ENV=%s MPICH_IPC=%s MPICH_RDMA=%s GRID_MG_RUNGS=%s GRID_MG_HB=%s GRID_MIXED=%s GRID_MIXED_HB=%s GRID_MG_ENV="%s" GRID_FLAGS="%s"\n' \
+printf 'ENV FORCES16_PUREGRID RUN=%s JOBID=%s BIN=%s BIN_SHA256=%s GRID_SHA=%s GRID_DIRTY=%s MODE=FORCES_ONLY FORCES_SAMPLES=%s FORCES_STIFFNESS=%s STIFF=%s LATT=%s MPI=%s NTASKS=%s IMPORT_CFG=%s SEED=%s MDSTEPS=%s TRAJL=%s INTEGRATOR=%s GAUGE_INNER_MULT=%s LADDER=%s TAIL_LEVEL=%s MASS_LIGHT=%s MASS_STRANGE=%s CSW=%s BETA=%s U0=%s STOUT_RHO=%s STOUT_NSMEAR=%s RAT=%s/%s/%s TOL_DRV=%s TOL_ACT=%s TOL_STRANGE=%s MPICH_IPC=%s MPICH_RDMA=%s GRID_MG_RUNGS=%s GRID_MG_HB=%s GRID_MIXED=%s GRID_MIXED_HB=%s GRID_MG_ENV="%s" GRID_FLAGS="%s"\n' \
   "$RUN" "$SLURM_JOB_ID" "$(basename "$BIN")" "$BIN_SHA256" "$GRID_SHA" "$GRID_DIRTY" \
   "$FORCES_SAMPLES" "${FORCES_STIFFNESS:-0}" "$STIFF_TAG" \
   "$LATT" "$MPI_GEOM" "$NTASKS" "$(basename "$IMPORT_CFG")" "$HMC_SEED_OFFSET" \
   "$MDSTEPS" "$TRAJL" "$INTEGRATOR" "$GAUGE_INNER_MULT" "$HASEN_LADDER" "$HASEN_TAIL_LEVEL" \
   "$MASS_LIGHT" "$MASS_STRANGE" "$CSW" "$BETA" "$U0" "$STOUT_RHO" "$STOUT_NSMEAR" \
   "$RAT_LO" "$RAT_HI" "$RAT_DEGREE" "$TUNE_CG_TOL_DERIV" "$TUNE_CG_TOL_ACTION" \
-  "$TUNE_CG_TOL_STRANGE" "$N_QUDA_ENV" "$MPICH_GPU_IPC_ENABLED" "$MPICH_RDMA_ENABLED_CUDA" \
+  "$TUNE_CG_TOL_STRANGE" "$MPICH_GPU_IPC_ENABLED" "$MPICH_RDMA_ENABLED_CUDA" \
   "${HASEN_GRID_MG_RUNGS:-none}" "${HASEN_GRID_MG_HEATBATH_RUNGS:-none}" \
   "${HASEN_GRID_MIXED_CG_RUNGS:-none}" "${HASEN_GRID_MIXED_CG_HEATBATH_RUNGS:-none}" \
   "$(compgen -e | grep -E '^(GRID_MG_|HASEN_GRID_|STRANGE_EVEN$)' | while read -r v; do printf '%s=%s ' "$v" "${!v}"; done)" \

@@ -181,8 +181,8 @@ public:
       return;
     }
     // Not conformable(): in the Schur derivatives mat lives on a different (layout-equal) grid
-    // object than the fermions (see DhopDerivOE). The old path's PokeIndex walks mat's sites and
-    // reads the trace field at the same index; this kernel does the same, so require only that.
+    // object than the fermions (see DhopDerivOE). The gate-off path's PokeIndex walks mat's sites
+    // and reads the trace field at the same index; this kernel does the same, so require only that.
     GRID_ASSERT(Btilde.Grid()->oSites() == mat.Grid()->oSites());
     GRID_ASSERT(A.Grid()->oSites() == mat.Grid()->oSites());
     const int Nsimd = SiteSpinor::Nsimd();

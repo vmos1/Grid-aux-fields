@@ -43,7 +43,7 @@
 //     Impl and full grid use one set as import scratch. Full-volume Mooee and MooeeInv then apply
 //     the half-checkerboard fields to each parity (site-local, the same numbers).
 //
-// Off: every operator owns all its fields, exactly as before.
+// Off: every operator owns all its fields.
 //
 // Validity. A shared set is written by whichever operator imports into it. Every write gives the
 // set a new version (a process-wide counter) and the writing operator records it; an operator's

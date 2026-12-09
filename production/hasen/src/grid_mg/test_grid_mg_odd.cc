@@ -1,11 +1,11 @@
 // test_grid_mg_odd.cc  (standalone test of the multigrid rung solver)
 //
 // Standalone check of the Grid multigrid rung solver (src/grid_mg/) on the checkerboard the HMC
-// uses, before any HMC run: GridMGHierarchy (the level-1 near-null vectors, then upstream Grid's
-// multigrid classes for every coarser level, mg_upstream_hierarchy.h) and GridMGSchurSolver,
-// built as the driver builds them. Validates the checkerboard fix to
-// MultiGeneralCoarsenedOperator::CoarsenOperator in this tree's Grid (without it an Odd build
-// aborts in CBFromExpression) and the solver.
+// uses (Odd) and, by default, on Even too, before any HMC run: GridMGHierarchy (the level-1
+// near-null vectors, then Grid's multigrid library classes for every coarser level,
+// mg_upstream_hierarchy.h) and GridMGSchurSolver, built as the driver builds them. Validates
+// that MultiGeneralCoarsenedOperator::CoarsenOperator gives its probe phases the subspace's
+// checkerboard (without it an Odd build aborts in CBFromExpression) and the solver.
 //
 // For each requested checkerboard it
 //   1. builds a GridMGHierarchy with both solve chains (dense and GCR coarsest level) on the
@@ -29,16 +29,20 @@
 //   (wrong parity, wrong operator, a broken chain) is off by O(1).
 //
 // Usage (inside an allocation, 4 GPUs, one rank per GPU):
-//   test_grid_mg_odd --grid 16.16.16.48 --mpi 1.1.2.2 [--cfg <lime>] [--mass -0.245]
+//   test_grid_mg_odd --grid 16.16.16.48 --mpi 1.1.2.2 --cfg <lime> [--mass -0.245]
 //                    [--csw 1.24930970916466] [--tol 1e-11] [--cb even|odd|both]
 //                    [--block2 auto|a.b.c.d] [--stout-rho 0.125] [--stout-nsmear 1]
+//                    [--recoarsen-check [--rc-eps 0.03] [--rc-steps 4]]
+// --cfg (a NERSC or LIME gauge configuration) is required. --cb defaults to both, in turn.
+// --recoarsen-check adds the recoarsen and refresh checks after the solves (its block in main);
+// --rc-eps and --rc-steps set the step and count of its molecular-dynamics gauge sequence.
 // GRID_MG_* variables tune the hierarchy (grid_mg_params.h). --block2 overrides GRID_MG_BLOCK2;
 // `auto` (default) keeps the configured block2 if the geometry admits it and otherwise lowers
 // each dimension to the largest value whose level-2 local extent also divides the fp32 SIMD
 // layout, printing the choice: the default 2.3.3.3 cannot divide the 16^3 level-1 lattice
-// 4.4.4.12 on any decomposition (1.1.2.2 gives 2.2.1.3). ⚠️ --mpi 1.1.1.4
-// is unusable for any MG geometry at 16^3: the level-1 local T extent 3 does not divide the
-// fp32 SIMD layout 1.2.2.2. Use 1.1.2.2 or 1.2.2.1 on 4 GPUs.
+// 4.4.4.12 on any decomposition (1.1.2.2 gives 2.2.1.3). --mpi 1.1.1.4 is unusable for any MG
+// geometry at 16^3: the level-1 local T extent 3 does not divide the fp32 SIMD layout 1.2.2.2.
+// Use 1.1.2.2 or 1.2.2.1 on 4 GPUs.
 
 #include <Grid/Grid.h>
 
@@ -132,9 +136,13 @@ int main(int argc, char **argv)
   Grid_init(&argc, &argv);
   bool all_pass = true;
   {
-    const std::string cfg = arg_string(
-        argc, argv, "--cfg",
-        "/global/cfs/cdirs/m4599/Users/vayyar/grid_qcd/data/cl3_16_48_b6p1_m0p2450_a_cfg_11100.lime");
+    const std::string cfg = arg_string(argc, argv, "--cfg", "");
+    if (cfg.empty()) {
+      std::cerr << "test_grid_mg_odd: --cfg <gauge configuration, NERSC or LIME> is required"
+                << std::endl;
+      Grid_finalize();
+      return 2;
+    }
     const double mass = arg_double(argc, argv, "--mass", -0.245);
     const double csw = arg_double(argc, argv, "--csw", 1.24930970916466);
     const double tol = arg_double(argc, argv, "--tol", 1.0e-11);
@@ -144,7 +152,8 @@ int main(int argc, char **argv)
     const int stout_nsmear = arg_int(argc, argv, "--stout-nsmear", 1);
     // --recoarsen-check (diagnostic of the refresh modes' recoarsen; off = only the checks above):
     // after the checks above, recoarsen on the SAME gauge field in several ways and compare the
-    // coarse operators, the stored basis and the solves with the build's (see RecoarsenCheck).
+    // coarse operators, the stored basis and the solves with the build's (see the
+    // --recoarsen-check block below).
     const bool rc_check = GridCmdOptionExists(argv, argv + argc, "--recoarsen-check");
 
     std::vector<int> cbs;
@@ -354,8 +363,9 @@ int main(int argc, char **argv)
       //   recoarsen-keep1-2    the same again
       //   rawbasis-keep0       Recoarsen(&raw, false) with the build's own raw vectors, doubled
       //                        as Build does: the refresh path's coarsening without the warm
-      //                        rounds. Reproduces the build => the in-place coarsening is sound
-      //                        and the exported basis is what differs.
+      //                        rounds. If it reproduces the build while recoarsen-keep0 does
+      //                        not, the in-place coarsening is sound and the exported basis is
+      //                        what differs.
       //   build-exported       UpstreamMGHierarchy::Build (fresh level objects) from the exported
       //                        basis; build-raw: the same from the raw vectors (= the build)
       if (rc_check) {
@@ -368,8 +378,16 @@ int main(int argc, char **argv)
         };
         auto snap = [&]() { return Snap{U.DiagL1Action(), U.DiagL2Action(), U.DiagDenseAction()}; };
         const Snap s_build = snap();
-        auto rel1 = [](const CV1 &a, const CV1 &b) { CV1 d(b.Grid()); d = a - b; return std::sqrt(norm2(d) / norm2(b)); };
-        auto rel2 = [](const CV2 &a, const CV2 &b) { CV2 d(b.Grid()); d = a - b; return std::sqrt(norm2(d) / norm2(b)); };
+        auto rel1 = [](const CV1 &a, const CV1 &b) {
+          CV1 d(b.Grid());
+          d = a - b;
+          return std::sqrt(norm2(d) / norm2(b));
+        };
+        auto rel2 = [](const CV2 &a, const CV2 &b) {
+          CV2 d(b.Grid());
+          d = a - b;
+          return std::sqrt(norm2(d) / norm2(b));
+        };
         // The gauge field of the fine operators (fp64 action operator and the hierarchy's fp32
         // one), as the driver's SetGauge does before a solve.
         auto set_gauge = [&](const LatticeGaugeField &Ug) {
@@ -433,7 +451,7 @@ int main(int argc, char **argv)
             std::cout << "RECOARSEN-CHECK cb=" << cbn << " stage " << stage << " | change vs ref: L1 "
                       << dl1 << " L2 " << dl2 << " dense " << dd << " | galerkin L1 " << c1 << " (build "
                       << g1 << ") L2 " << c2 << " (build " << g2 << ") | basis: |e0|^2 " << n0
-                      << " |e47|^2 " << nl << " |<e0,e1>| " << ip01 << " span defect raw " << span_raw
+                      << " |e_last|^2 " << nl << " |<e0,e1>| " << ip01 << " span defect raw " << span_raw
                       << " exported " << span_ex << " | solves iters dense " << it[0][0] << "/"
                       << it[0][1] << " gcr " << it[1][0] << "/" << it[1][1] << " | actions builds "
                       << H.Builds() << " | lowmode galerkin max " << low[0] << " at |A1x|/|x| "
@@ -551,10 +569,10 @@ int main(int argc, char **argv)
                 U.Recoarsen(&b, false);
               },
               [&](int k) { return &s_seq0[k]; }, nullptr);
-        // The default soft action in sequence: GridMGHierarchy's refresh (warm rounds on the kept raw vectors,
-        // then the coarsening) on every U_k, through the soft tier as the HMC triggers it (the
-        // pending flag before the gauge import, the action at Prepare). It changes the raw
-        // vectors, so it runs after every track that reads them.
+        // The default soft action in sequence: GridMGHierarchy's refresh (warm rounds on the kept
+        // raw vectors, then the coarsening) on every U_k, through the soft tier as the HMC
+        // triggers it (the pending flag before the gauge import, the action at Prepare). It
+        // changes the raw vectors, so it runs after every track that reads them.
         progress("track seq-refresh start");
         restore();
         for (int k = 0; k < rc_steps; ++k) {

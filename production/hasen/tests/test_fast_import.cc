@@ -1,42 +1,47 @@
 // test_fast_import.cc  (acceptance test of the fast gauge import)
 //
 // Standalone check of hasen/fast_import.h against the stock
-// CompactWilsonCloverFermion::ImportGauge, before any HMC run. On the --cfg configuration, stout-smeared
-// exactly as the driver does, with the driver's compact clover operators (antiperiodic T, cF = 1),
-// fp64 at --mass and --mass2 and fp32 at --mass (U precision-changed per direction as the driver's
-// strange MP action does):
+// CompactWilsonCloverFermion::ImportGauge, before any HMC run. On the --cfg configuration,
+// stout-smeared exactly as the driver (production/hasen/gen_qcd_hasenbusch_tune_compact_schur.cc,
+// "the driver" below) does, with the driver's compact clover operators (antiperiodic T, cF = 1),
+// fp64 at --mass and --mass2 and fp32 at --mass (U converted to fp32 one direction at a time, as
+// HasenGaugeToSingle does with HASEN_GRID_FAST_LINKS=0; section 3 checks the default whole-field
+// copy against it):
 //   1. EXACTNESS. Reference = the operator's fields after a stock op.ImportGauge(U). For each case
 //      the operator's 12 clover fields (Diagonal, Triangle, their Inv, Even, Odd variants) and the
 //      doubled links (Umu, UmuEven, UmuOdd) are zeroed, FastImportGaugeWith(op, U, share, gpuinv)
 //      runs, and every field is compared with the reference: max |diff| over all real words and
 //      rel = |diff| / |ref|. Cases: (share 0, gpu 0) = the phase-by-phase reproduction; share 1 on
 //      a cold cache (miss), again (hit), and a second fp64 operator at --mass2 fed from the first
-//      one's cache (hit across masses, as in a Hasenbusch ladder); then gpu 1 with share 0 and 1. Expect 0
-//      on every field without gpu, and 0 on the 6 non-inverse fields with gpu.
-//   2. INVERSION QUALITY (gpu cases). Per site and 6x6 block: max |entry diff| and relative
-//      Frobenius norm |inv_gpu - inv_eigen|_F / |inv_eigen|_F against the stock Eigen inverse, the
-//      residual |A inv - 1|_F of both, and the block's 2-norm condition number (Eigen
+//      one's cache (hit across masses, as in a Hasenbusch ladder); then gpu 1 with share 0 and 1;
+//      the same in fp32; last, the thin (unsmeared) links in fp64 with share 1 and gpu 1, a
+//      rougher field. Expect 0 on every field without gpu, and 0 on the 9 non-inverse fields
+//      with gpu.
+//   2. INVERSION QUALITY (gpu cases of 1, INVQ lines). Per site and 6x6 block: max |entry diff|
+//      and relative Frobenius norm |inv_gpu - inv_eigen|_F / |inv_eigen|_F against the stock Eigen
+//      inverse, the residual |A inv - 1|_F of both, and the block's 2-norm condition number (Eigen
 //      SelfAdjointEigenSolver on the rebuilt Hermitian block, which includes diag_mass).
-//   3. TIMING. reps calls each of stock ImportGauge (once with GridLogDebug on, which prints the
+//   3. HASEN_GRID_FS_STENCIL's field strength vs WilsonLoops::FieldStrength,
+//      HASEN_GRID_FAST_LINKS's doubled links vs the stock ones, its whole-field fp32 copy vs the
+//      per-direction one, and FusedCompactCloverBuild's clover term vs the stock build, with
+//      timings (lines FSSTENCIL, FASTLINKS, TOSINGLE, FUSEDCLOVER).
+//   4. TIMING. reps calls each of stock ImportGauge (once with GridLogDebug on, which prints the
 //      stock phase breakdown) and of the fast path per combination with phase timers
 //      (HASEN_GRID_IMPORT_TIMERS-style "ImportTimer" lines); "miss" alternates two gauge fields so
 //      every call recomputes the field strength.
-//   4. HASEN_GRID_FS_STENCIL's field strength vs WilsonLoops::FieldStrength,
-//      HASEN_GRID_FAST_LINKS's doubled links vs the stock ones and its whole-field fp32 copy vs the
-//      per-direction one, with timings (lines FSSTENCIL, FASTLINKS, TOSINGLE).
 // PASS: exact cases max |diff| == 0 on all 15 fields; gpu cases 0 on the 9 non-inverse fields and
-// inverse rel <= 1e-13 (fp64) / 1e-6 (fp32, both round the fp64 inverse to fp32); section 4 as
+// inverse rel <= 1e-13 (fp64) / 1e-6 (fp32, both round the fp64 inverse to fp32); section 3 as
 // stated there.
 //
 // Usage (4 GPUs, one rank per GPU):
-//   test_fast_import --grid 16.16.16.48 --mpi 1.1.2.2 [--cfg <lime>] [--mass -0.245]
+//   test_fast_import --grid 16.16.16.48 --mpi 1.1.2.2 --cfg <lime> [--mass -0.245]
 //                    [--mass2 -0.2] [--csw 1.24930970916466] [--stout-rho 0.125]
 //                    [--stout-nsmear 1] [--reps 5]
+// --cfg (a NERSC or LIME gauge configuration) is required.
 
 #include <Grid/Grid.h>
 #include <Grid/parallelIO/IldgIO.h>
 
-#include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>  // not used here
 #include <Grid/qcd/action/pseudofermion/hasen/fast_import.h>
 
 #include <cmath>
@@ -405,9 +410,13 @@ int main(int argc, char **argv)
   Grid_init(&argc, &argv);
   bool pass = true;
   {
-    const std::string cfg = arg_string(
-        argc, argv, "--cfg",
-        "/global/cfs/cdirs/m4599/Users/vayyar/grid_qcd/data/cl3_16_48_b6p1_m0p2450_a_cfg_11100.lime");
+    const std::string cfg = arg_string(argc, argv, "--cfg", "");
+    if (cfg.empty()) {
+      std::cerr << "test_fast_import: --cfg <gauge configuration, NERSC or LIME> is required"
+                << std::endl;
+      Grid_finalize();
+      return 2;
+    }
     const double mass = arg_double(argc, argv, "--mass", -0.245);
     const double mass2 = arg_double(argc, argv, "--mass2", -0.2);
     const double csw = arg_double(argc, argv, "--csw", 1.24930970916466);
@@ -464,7 +473,8 @@ int main(int argc, char **argv)
     const double plaq_sm = WilsonLoops<PeriodicGimplR>::avgPlaquette(Usm);
     if (boss) std::cout << "GAUGE plaquette " << plaq << " smeared " << plaq_sm << std::endl;
 
-    // fp32 copies, per direction as OneFlavourSchurCloverRationalActionMP::deriv does.
+    // fp32 copies, one direction at a time (HasenGaugeToSingle with HASEN_GRID_FAST_LINKS=0;
+    // section 3 compares the default whole-field copy with them).
     auto to_single = [&](const LatticeGaugeField &Ud) {
       LatticeGaugeFieldF Uf(&GridF);
       LatticeColourMatrix ud(&Grid_);
@@ -550,7 +560,7 @@ int main(int argc, char **argv)
     inverse_quality<WilsonImplF>("F_share1_gpu1", opF, refF, boss);
     exact_case(mn == 0.0 && ri <= tol_inv_f, "F_share1_gpu1 noninv exact, inverse roundoff");
 
-    // ---- 2b. a second, rougher field: the thin links (no smearing), fp64, both on ----
+    // ---- 1. exactness, a second, rougher field: the thin links (no smearing), fp64, both on ----
     {
       WCF opT(Umu, Grid_, RBGrid_, mass, csw, csw, /*cF=*/1.0, anis, impl_p);
       opT.ImportGauge(Umu);
@@ -561,7 +571,7 @@ int main(int argc, char **argv)
       exact_case(mn == 0.0 && ri <= tol_inv_d, "D_thin_share1_gpu1 noninv exact, inverse roundoff");
     }
 
-    // ---- 4. padded field strength, fast links, fp32 copy, fused clover build (run before the
+    // ---- 3. padded field strength, fast links, fp32 copy, fused clover build (run before the
     // timing section, which re-imports) ----
     //   FS stencil: the six field-strength fields, padded stencil vs WilsonLoops::FieldStrength,
     //     smeared and thin fp64 links and smeared fp32 links. PASS: rel <= 1e-14 (fp64), 1e-6
@@ -594,7 +604,7 @@ int main(int argc, char **argv)
       opF.ImportGauge(UsmF);
     }
 
-    // ---- 3. timing (best of reps) ----
+    // ---- 4. timing (best of reps) ----
     if (boss) std::cout << "TIMING stock ImportGauge phase breakdown (GridLogDebug, one call):" << std::endl;
     GridLogDebug.Active(1);
     op.ImportGauge(Usm);

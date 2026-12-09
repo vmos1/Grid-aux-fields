@@ -1,4 +1,4 @@
-// grid_mg_schur_solver.h  (the fp32 three-level multigrid as a rung solver)
+// grid_mg_schur_solver.h  (the rung solver on the fp32 three-level multigrid)
 //
 // GridMGSchurSolver: one per MG rung. Fills both the DerivativeSolver and the ActionSolver slot
 // of a TwoFlavourSchurCloverRatioAction (through TwoFlavourSchurCloverRatioActionRungSolver),
@@ -7,12 +7,12 @@
 //
 //     sol = (Mpc^dag Mpc)^-1 src
 //
-// carrying the Odd checkerboard. Realised by two Mpc solves through
-// gamma5-hermiticity (Mpc^dag = g5 Mpc g5 on a half lattice, so no zero-padding):
+// carrying the Odd checkerboard. Realised by two Mpc solves through gamma5-hermiticity
+// (Mpc^dag = g5 Mpc g5 on a half lattice, so no zero-padding):
 //
 //     y = g5 Mpc^-1 (g5 src),   sol = Mpc^-1 y.
 //
-// Each Mpc solve is a FRESH fp64 MrhsPGCRNonHermitian (upstream Grid) on the action's own linop
+// Each Mpc solve is a FRESH fp64 MrhsPGCRNonHermitian (Grid's class) on the action's own linop
 // from a zero guess, preconditioned by the shared GridMGHierarchy's fp32 chain on the dense or
 // GCR coarsest level, as this solver was built (UpstreamMGHierarchy::OuterSolve). Correctness
 // therefore never depends on the hierarchy's age: the multigrid only preconditions. After each
@@ -203,7 +203,7 @@ class GridMGSchurSolver : public RungSolverBase {
     const double t0 = usecond();
     x = Zero();
     x.Checkerboard() = b.Checkerboard();
-    // Upstream's outer Krylov on the chain of this solver's coarsest level.
+    // Grid's outer Krylov on the chain of this solver's coarsest level.
     st.iterations = H_.Levels().OuterSolve(linop, b, x, tol_, CoarsestLevel(), name_);
 
     LatticeFermion r(b.Grid());
@@ -253,6 +253,9 @@ class GridMGSchurSolver : public RungSolverBase {
     return st;
   }
 
+  // One line per Mpc solve (GRID_MG_VERBOSE >= 1). "vcycle_applies fine N coarse M" counts the
+  // operator applications of this solve's chain (fine = Mpc, coarse = level-1 operator; OpCounts,
+  // mg_solvers.h), not V-cycles.
   void Log(int which, const SolveStats &st, long long fine0, long long coarse0,
            const char *suffix) const
   {

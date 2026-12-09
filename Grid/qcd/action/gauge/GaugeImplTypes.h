@@ -156,7 +156,7 @@ public:
     
   static inline RealD FieldSquareNorm(Field& U){
     // For antihermitian SU(N) momentum P_mu: Tr(P_mu^2) = -|P_mu|_Frob^2 at
-    // every site, so Re Σ_x Tr(P_mu^2) = -norm2(P_mu): one real reduction per
+    // every site, so Re Sum_x Tr(P_mu^2) = -norm2(P_mu): one real reduction per
     // direction instead of a complex trace field and its sum.  Equal to the
     // trace form up to rounding (norm2's rank sum is GlobalSumP2P, sum's is
     // GlobalSum).

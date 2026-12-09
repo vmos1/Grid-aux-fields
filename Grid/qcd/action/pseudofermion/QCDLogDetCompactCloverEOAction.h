@@ -24,13 +24,12 @@
 *************************************************************************************/
 /*  END LEGAL */
 #pragma once
-// Log-determinant action for the even-site diagonal block in the
-// EO-preconditioned Wilson-Clover operator -- COMPACT-CLOVER variant.
+// Log-determinant action for the even-site diagonal block of the even-odd preconditioned
+// compact Wilson-clover operator, CompactWilsonCloverFermion.
 //
-// For CompactWilsonCloverFermion.  The compact operator stores the clover term
-// in a lean "diagonal + triangle" layout instead of the ~6 full-volume
-// CloverField members of the non-compact operator, so it does NOT expose
-// CloverTermEven / CloverTermInvEven.  The full even-parity clover block (and
+// The compact operator stores the clover term in a lean "diagonal + triangle" layout
+// instead of the ~6 full-volume CloverField members of WilsonCloverFermion, so it does
+// NOT expose CloverTermEven / CloverTermInvEven.  The full even-parity clover block (and
 // its inverse) is therefore reconstructed ON DEMAND into a transient scratch
 // CloverField via CompactWilsonCloverHelpers::ConvertLayout, and the log-det
 // and Cmunu force are computed from that scratch.
@@ -39,16 +38,17 @@
 // steady-state memory stays that of the compact layout.
 //
 // det(M) = det(Mee) * det(Mpc)
-// For Nf=2: S_logdet = -ln det(Mee†Mee) = -2 Σ_{x∈even} ln|det(Mee(x))|
+// For Nf=2: S_logdet = -ln det(Mee^dag Mee) = -2 Sum_{x in even} ln|det(Mee(x))|
 //
-// Parity (constructor argument, default Even = the behaviour above, byte-identical): the block
+// Parity (constructor argument, default Even = the block described above): the block
 // whose log-det this monomial carries must be the one the partner pseudofermion's Schur complement
 // divides out.  Odd-checkerboard pseudofermion (Grid's SchurDiagMooee on Odd):
 // det S_oo = det M / det Mee -> Even.  Even-checkerboard pseudofermion (Schur on Even,
 // OneFlavourSchurCloverRationalActionEven): det S_ee = det M / det Moo -> Odd.  With clover,
-// det Mee != det Moo (site-local blocks (4+m) + csw/2 σF on different sites), so the pairing is
-// physics, not convention.  Odd: S() and both deriv paths run the same code on the odd block
-// (DiagonalOdd/TriangleOdd, DiagonalInvOdd/TriangleInvOdd); Lambda lives on odd sites, Even = 0.
+// det Mee != det Moo (site-local blocks (4+m) + csw/2 sigma.F on different sites), so the
+// pairing is physics, not convention.  Odd: S() and both deriv paths run the same code on the
+// odd block (DiagonalOdd/TriangleOdd, DiagonalInvOdd/TriangleInvOdd); Lambda lives on odd
+// sites, Even = 0.
 // Check: S_odd(U) == S_even(U shifted by one site in x), and likewise the force, to roundoff.
 
 #include <Grid/qcd/action/fermion/CompactWilsonCloverFermion.h>
@@ -61,10 +61,9 @@
 
 NAMESPACE_BEGIN(Grid);
 
-// NB: the default CloverHelpers is CompactCloverHelpers (the compact operator is
-// only instantiated in libGrid with Compact{,Exp}CloverHelpers), unlike the
-// non-compact action which defaults to CloverHelpers.  CompactCloverHelpers
-// provides the same Cmunu gauge-staple used by deriv().
+// The default CloverHelpers is CompactCloverHelpers: libGrid instantiates the compact
+// operator only with CompactCloverHelpers and CompactExpCloverHelpers, and
+// CompactCloverHelpers provides the Cmunu gauge staple that deriv() uses.
 template <class Impl, class CloverHelpers = Grid::CompactCloverHelpers<Impl>>
 class QCDLogDetCompactCloverEOAction : public Action<typename Impl::GaugeField> {
 public:
@@ -110,14 +109,13 @@ public:
                GridParallelRNG &pRNG) override {
   }
 
-  // Reconstruct the full even-parity clover block Mee from the compact
-  // Diagonal/Triangle storage into a transient scratch CloverField on the
-  // RB (even) grid.  ConvertLayout sets the scratch checkerboard to match.
-  // Parity == Odd: the odd block Moo instead (same RB grid object, checkerboard Odd); the
-  // function and variable names still say Even.  The callers' scratch is constructed on the
-  // default (Even) checkerboard and ConvertLayout's conformable() checks it against the
-  // source's, so the Odd branches set it first.
-  void ReconstructEven(CloverField &out) {
+  // Reconstruct the full clover block this monomial carries from the compact
+  // Diagonal/Triangle storage into a transient scratch CloverField on the RB grid:
+  // Mee (Parity == Even) or Moo (Parity == Odd; same RB grid object, checkerboard Odd).
+  // The callers' scratch is constructed on the default (Even) checkerboard and
+  // ConvertLayout's conformable() checks it against the source's, so the Odd branches
+  // set it first.
+  void ReconstructBlock(CloverField &out) {
     if (Parity == Odd) {
       out.Checkerboard() = Odd;
       CompactWilsonCloverHelpers<Impl>::ConvertLayout(
@@ -128,7 +126,7 @@ public:
         FermOp.DiagonalEven, FermOp.TriangleEven, out);
   }
   // Same for Mee^{-1} (Moo^{-1} with Parity == Odd) from the inverse Diagonal/Triangle storage.
-  void ReconstructInvEven(CloverField &out) {
+  void ReconstructInvBlock(CloverField &out) {
     if (Parity == Odd) {
       out.Checkerboard() = Odd;
       CompactWilsonCloverHelpers<Impl>::ConvertLayout(
@@ -140,7 +138,7 @@ public:
   }
 
   // GPU log|det| using cuBLAS getrfBatched: after LU factorisation, the
-  // diagonal of U gives log|det| as Σ log|U_kk|.  Same machine-precision
+  // diagonal of U gives log|det| as Sum_k log|U_kk|.  Same machine-precision
   // result as Eigen.determinant() but avoids the per-site CPU dispatch.
   // Acts on the block passed in (Mee, or Moo with Parity == Odd), as the CPU path.
 #if defined(GRID_CUDA)
@@ -167,7 +165,8 @@ public:
             }
     });
 
-    // Function-static persistent device buffers (parallel to InstantiateGPU).
+    // Function-static device buffers, kept across calls and grown only when the local
+    // volume needs more; the pointer array is rebuilt when the local volume changes.
     static deviceVector<ComplexD>  M_dev;
     static deviceVector<int>       pivot, info;
     static deviceVector<ComplexD*> Aptrs;
@@ -202,14 +201,14 @@ public:
     }
     GRID_ASSERT(st == CUBLAS_STATUS_SUCCESS);
 
-    // log|det(A)| = Σ_k log|U_kk|.  Sign of det doesn't matter for log|·|.
+    // log|det(A)| = Sum_k log|U_kk|.  The sign of det does not matter for log|.|.
     ComplexD *MA = &M_dev[0];
     RealD    *LD = &logdet_per_site[0];
     accelerator_for(i, lvol, 1, {
       RealD s = 0.0;
       for (int k = 0; k < N; ++k) {
         ComplexD u_kk = MA[i * N2 + k + k * N];
-        // |z|² = re² + im² then 0.5·log to avoid std::abs() device unavailability
+        // |z|^2 = re^2 + im^2, then 0.5*log, because std::abs() is not available on the device
         RealD mod2 = u_kk.real() * u_kk.real() + u_kk.imag() * u_kk.imag();
         s += 0.5 * ::log(mod2);
       }
@@ -222,8 +221,9 @@ public:
     RealD logdet = 0.0;
     for (int i = 0; i < lvol; ++i) logdet += ld_host[i];
 
-    // Same WCF_BUFFERS_TRANSIENT=1 contract as InstantiateGPU.  S() runs only
-    // twice per traj (initial+final H) so transient cost is negligible.
+    // WCF_BUFFERS_TRANSIENT=1 frees the buffers after every call, so they hold no device
+    // memory between calls.  S() runs only twice per trajectory (initial and final H), so
+    // re-allocating them costs little.
     static int transient = []() {
       const char *e = std::getenv("WCF_BUFFERS_TRANSIENT");
       return (e && *e && std::atoi(e)) ? 1 : 0;
@@ -243,7 +243,7 @@ public:
     // Reconstruct the full clover block (Mee, or Moo with Parity == Odd) on demand
     // from the compact Diagonal/Triangle storage.  Transient: lives only for this call.
     CloverField CTe(FermOp.DiagonalEven.Grid());
-    ReconstructEven(CTe);
+    ReconstructBlock(CTe);
 
 #if defined(GRID_CUDA)
     static int use_gpu = []() {
@@ -311,9 +311,9 @@ public:
     // Reconstruct Mee^{-1} on even sites (Moo^{-1} on odd sites with Parity == Odd)
     // from compact storage (transient).
     CloverField CTInvEven(FermOp.DiagonalInvEven.Grid());
-    ReconstructInvEven(CTInvEven);
+    ReconstructInvBlock(CTInvEven);
 
-    // The block inverse on its sites, zero on the others — acts as the "propagator" Lambda.
+    // The block inverse on its sites, zero on the others -- acts as the "propagator" Lambda.
     auto t_cb0 = usecond();
     CloverField Lambda(fgrid);
     Lambda = Zero();
@@ -326,10 +326,11 @@ public:
       Ulinks[mu] = PeekIndex<LorentzIndex>(FermOp.Umu, mu);
     t_links_us_ += usecond() - t_lnk0;
 
-    // Sigma loop: same structure as WilsonCloverFermion::MDeriv.
-    // Uses 12-element sigma array (including MinusSigma for nu<mu pairs).
+    // Sigma loop: same structure as WilsonCloverHelpers::CloverDeriv (the clover part of
+    // MDeriv).  Uses 12-element sigma array (including MinusSigma for nu<mu pairs).
     // csw_t on the planes that contain the temporal direction 3 (XT, YT, ZT), csw_r on
-    // the spatial planes, as in the clover term and in MDeriv.
+    // the spatial planes, as in the clover term and in CloverDeriv (which tests Tdir, 3 in
+    // QCD.h: the literal 3 below and in deriv_gpu is that direction).
     Gamma::Algebra sigma[] = {
         Gamma::Algebra::SigmaXY,
         Gamma::Algebra::SigmaXZ,
@@ -346,11 +347,12 @@ public:
 
     auto t_cmn0 = usecond();
     // HASEN_GRID_CLOVER_STAPLE_CACHE=1: Cmunu with cached link products (clover_cmunu.h,
-    // bit-identical; CloverHelpers::Cmunu is WilsonCloverHelpers<Impl>::Cmunu). Off: stock call.
+    // bit-identical; CloverHelpers::Cmunu is WilsonCloverHelpers<Impl>::Cmunu). Off:
+    // CloverHelpers::Cmunu.
     CloverStapleCache<Impl> *cache = nullptr;
     double t_loop0 = 0;
     if (CloverStapleCacheEnabled()) {
-      // Only the helpers whose Cmunu is the stock WilsonCloverHelpers one (not exp-clover).
+      // Only helpers whose Cmunu is WilsonCloverHelpers::Cmunu (not the exponential clover's).
       GRID_ASSERT((std::is_same<CloverHelpers, CompactCloverHelpers<Impl>>::value));
       cache = &CloverStapleCache<Impl>::Instance();
       cache->Prepare(Ulinks);
@@ -379,7 +381,7 @@ public:
     }
     if (cache) cache->EndPass(usecond() - t_loop0);
 
-    // S = -Nf * ln|det Mee|.
+    // S = -Nf * ln|det Mee| (Moo with Parity == Odd, throughout).
     // clover_force = Tr(Mee^{-1} dMee/dU) in UdSdU convention.
     // Grid pseudofermion convention: UdSdU = -dS/dU (force opposes gradient).
     // dS/dU = -Nf * clover_force, so UdSdU = +Nf * clover_force.
@@ -389,11 +391,13 @@ public:
     n_deriv_++;
   }
 
-  // GPU/RB-Even path.  Two optimisations:
-  //   (a) Run Gamma·X and TraceIndex on the RB-Even reconstructed Mee^{-1}
-  //       directly — half the lattice traffic vs the CPU full-grid path.
-  //   (b) Exploit σ_νμ = -σ_μν: only 6 unique sigmas instead of 12.  The
-  //       Cmunu loop applies the sign at consumption (nu<mu → negate).
+  // Half-lattice path, the default (WCF_LOGDET_DERIV_GPU unset or 1). It has no device-specific
+  // code, whatever its name: Grid expressions, as deriv_cpu. Two optimisations:
+  //   (a) Run Gamma*X and TraceIndex on the reconstructed block inverse on its red-black grid
+  //       (Mee^{-1}, or Moo^{-1} with Parity == Odd) directly -- half the lattice traffic vs
+  //       deriv_cpu's full-grid path.
+  //   (b) Exploit sigma_{nu mu} = -sigma_{mu nu}: only 6 unique sigmas instead of 12.  The
+  //       Cmunu loop applies the sign at consumption (nu<mu -> negate).
   // Bit-identical to deriv_cpu (Grid expression templates fuse Gamma+Trace,
   // and the per-site math is the same arithmetic in the same order).
   void deriv_gpu(const GaugeField &U, GaugeField &dSdU) {
@@ -405,9 +409,10 @@ public:
     GridBase *fgrid  = FermOp.GaugeGrid();
     GridBase *rbgrid = FermOp.DiagonalInvEven.Grid();
 
-    // Reconstruct Mee^{-1} on the RB (even) grid from compact storage (transient).
+    // Reconstruct Mee^{-1} (Moo^{-1} with Parity == Odd) on the RB grid from compact storage
+    // (transient).
     CloverField CTInvEven(rbgrid);
-    ReconstructInvEven(CTInvEven);
+    ReconstructInvBlock(CTInvEven);
 
     auto t_lnk0 = usecond();
     std::vector<GaugeLinkField> Ulinks(Nd, fgrid);
@@ -415,8 +420,8 @@ public:
       Ulinks[mu] = PeekIndex<LorentzIndex>(FermOp.Umu, mu);
     t_links_us_ += usecond() - t_lnk0;
 
-    // 6 unique +sigma_{μν} for μ<ν.  Index k = sigma_idx[mu][nu] gives the
-    // entry; sign is +1 if μ<ν, -1 if μ>ν (since σ_νμ = -σ_μν).
+    // 6 unique +sigma_{mu nu} for mu<nu.  Index k = sigma_idx[mu][nu] gives the
+    // entry; sign is +1 if mu<nu, -1 if mu>nu (since sigma_{nu mu} = -sigma_{mu nu}).
     const Gamma::Algebra positive_sigma[6] = {
         Gamma::Algebra::SigmaXY,   // (0,1)
         Gamma::Algebra::SigmaXZ,   // (0,2)
@@ -429,8 +434,9 @@ public:
                                   { 1, 3,-1, 5},
                                   { 2, 4, 5,-1}};
 
-    // Build 6 RB-Even sigma-trace ColourMatrices via Grid Lattice expressions.
-    // Each is one fused kernel: Gamma(σ_k) · CTInvEven → TraceIndex<SpinIndex>.
+    // Build 6 sigma-trace ColourMatrices on the block's RB checkerboard via Grid Lattice
+    // expressions.
+    // Each is one fused kernel: Gamma(sigma_k) * CTInvEven -> TraceIndex<SpinIndex>.
     auto t_cb0 = usecond();
     std::array<GaugeLinkField, 6> lambda_e{
         GaugeLinkField(rbgrid), GaugeLinkField(rbgrid), GaugeLinkField(rbgrid),
@@ -480,11 +486,11 @@ public:
       return;
     }
     // HASEN_GRID_CLOVER_STAPLE_CACHE=1: Cmunu with cached link products (clover_cmunu.h,
-    // bit-identical). Off: the stock call.
+    // bit-identical). Off: CloverHelpers::Cmunu.
     CloverStapleCache<Impl> *cache = nullptr;
     double t_loop0 = 0;
     if (CloverStapleCacheEnabled()) {
-      // Only the helpers whose Cmunu is the stock WilsonCloverHelpers one (not exp-clover).
+      // Only helpers whose Cmunu is WilsonCloverHelpers::Cmunu (not the exponential clover's).
       GRID_ASSERT((std::is_same<CloverHelpers, CompactCloverHelpers<Impl>>::value));
       cache = &CloverStapleCache<Impl>::Instance();
       cache->Prepare(Ulinks);
@@ -500,8 +506,8 @@ public:
 
         RealD factor = (nu == 3 || mu == 3) ? 2.0 * FermOp.csw_t
                                              : 2.0 * FermOp.csw_r;
-        // σ_νμ = -σ_μν → fold the sign into `factor` so we don't need a second
-        // (signed) lambda copy.
+        // sigma_{nu mu} = -sigma_{mu nu} -> fold the sign into `factor` so we don't need a
+        // second (signed) lambda copy.
         RealD signed_factor = (mu < nu) ? factor : -factor;
         int k = sigma_idx[mu][nu];
         if (cache)

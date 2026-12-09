@@ -293,11 +293,12 @@ class CloverStapleCache {
 //     products in the chain's association, e.g. C1+ = (lambda(x+mu) U_nu(x+mu)) (U_mu(x+nu)^dag
 //     U_nu(x)^dag), C2+ = U_nu(x+mu) ((U_mu(x+nu) lambda(x+mu+nu)^dag)^dag U_nu(x)^dag), and the
 //     chain's accumulation order and caller update (f = f - sf * out). Then Extract.
-// Numerics: BIT-IDENTICAL to the chain. The same IEEE operations on the same values, in
-// registers instead of through memory, with an optimisation barrier (Opaque) at each of the
-// chain's kernel boundaries. Without the barriers nvcc folds adj() negations into the products
-// and pairs the multiply-adds differently, and the result differs from the chain at rounding
-// level.
+// Numerics: BIT-IDENTICAL to the chain on CUDA builds. The same IEEE operations on the same
+// values, in registers instead of through memory, with an optimisation barrier (Opaque) at each
+// of the chain's kernel boundaries. Without the barriers nvcc folds adj() negations into the
+// products and pairs the multiply-adds differently, and the result differs from the chain at
+// rounding level. The barrier is PTX inline asm under __CUDA_ARCH__: HIP and SYCL builds
+// compile it to nothing, and there the result may differ from the chain at rounding level.
 // Memory: persistent 4 padded links + 4 shadows + the 27-point table (one GeneralStencilEntry
 // per point per padded outer site); transient per pass 6 padded lambdas + 1 padded output + the
 // exchange temporaries.
@@ -334,10 +335,10 @@ class CloverCmunuStencil {
 
   // Optimisation barrier on every real number of a colour matrix: afterwards the compiler must
   // treat the value as unknown, exactly as a value the chain writes to a field and reads back in
-  // its next kernel. Without it the fused kernel let nvcc fold adj() negations and pair the
+  // its next kernel. Without it nvcc folds adj() negations in the fused kernel and pairs the
   // multiply-adds (FMA contraction, nvcc's default) differently from the chain's one-product
-  // kernels, a rounding-level difference. Device code only (empty PTX asm with a read-write
-  // .f64 operand); a no-op on the host pass.
+  // kernels, a rounding-level difference. CUDA device code only (empty PTX asm with a read-write
+  // .f64 operand); a no-op on the host pass and on HIP or SYCL builds.
   template <class M>
   static accelerator_inline M Opaque(const M &in)
   {

@@ -1,15 +1,15 @@
 #!/bin/bash
-# Step-1 gates for the pure-Grid fork binary, inside an EXISTING 1-node allocation
-# (alloc_gpu.sh). Never allocates. Phases:
+# 16^3 gates for the driver built from this repository (FORK_BIN), inside an EXISTING
+# 1-node allocation. Never allocates. Phases:
 #   a1     fork binary, all production switches on, the frozen 16^3 recipe of
-#          smoke16_puregrid.sh; must be bit-identical to the reference run
-#          runs/2026_10_14_gate16_a1 (binary _stock_m8).
+#          smoke16_puregrid.sh; must be bit-identical to the reference log
+#          REF_A1 (a smoke16_puregrid.sh run of the reference binary M8_BIN).
 #   mg     MG on rungs 0,1 + MG heatbaths 0,1 (16^3 needs --mpi 1.1.2.2 and
-#          GRID_MG_BLOCK2=2.2.1.3): fork binary and _stock_m8 back to back, same
+#          GRID_MG_BLOCK2=2.2.1.3): fork binary and M8_BIN back to back, same
 #          environment; expected bit-identical, accepted at forces 1e-6, dH 1e-5 rel.
-#          The fork arm runs the multigrid setup cadence m8 has (A: GRID_MG_SOFT_ACTION=rebuild
-#          GRID_MG_TRAJ_RESET=0), not the fork's RF default; m8 gets neither name (it would
-#          reject them as unknown).
+#          The fork arm runs the multigrid setup cadence M8_BIN has (GRID_MG_SOFT_ACTION=rebuild
+#          GRID_MG_TRAJ_RESET=0), not the fork's default (a warm refresh on the soft trigger, a
+#          cold rebuild per trajectory); M8_BIN gets neither name (it would reject them as unknown).
 #   tests  the four standalone helper tests (TEST RESULT: PASS each).
 #   all    a1, mg, tests
 # Usage:  SLURM_JOB_ID=<id> bash gate16_fork.sh {a1|mg|tests|all}
@@ -27,7 +27,7 @@ GRID_QCD=/global/cfs/cdirs/m4599/Users/vayyar/grid_qcd
 M8_BIN=$GRID_QCD/grid-lqcd-workflow/5_studies/hasenbusch_tune/bin/gen_qcd_hasenbusch_tune_compact_schur_stock_m8
 REF_A1=$GRID_QCD/runs/2026_10_14_gate16_a1/hmc.log
 WORKFLOW=$GRID_QCD/grid-lqcd-workflow
-COMPARE=$WORKFLOW/5_studies/hasenbusch_tune/data_extraction_scripts/compare_smoke_logs.py
+COMPARE=$HB/tools/compare_smoke_logs.py
 CFG=$GRID_QCD/data/cl3_16_48_b6p1_m0p2450_a_cfg_11100.lime
 SMOKE=$HB/perlmutter/smoke16_puregrid.sh
 MGRUN=$HB/perlmutter/run_test_grid_mg.sh
@@ -70,8 +70,8 @@ phase_a1() {
 
 phase_mg() {
   local mgenv="HASEN_GRID_MG_RUNGS=0,1 HASEN_GRID_MG_HEATBATH_RUNGS=0,1 GRID_MG_BLOCK2=2.2.1.3 MPI_GEOM=1.1.2.2"
-  # A fork binary older than the refresh modes (f7ea8b6e) has no GRID_MG_TRAJ_RESET, already runs
-  # A, and would reject the two names.
+  # A fork binary without the refresh modes (no GRID_MG_TRAJ_RESET string) already runs that
+  # cadence and would reject the two names.
   local forkA=""
   if [ "$(grep -c -a -F GRID_MG_TRAJ_RESET "$FORK_BIN" || true)" -gt 0 ]; then
     forkA="GRID_MG_SOFT_ACTION=rebuild GRID_MG_TRAJ_RESET=0"

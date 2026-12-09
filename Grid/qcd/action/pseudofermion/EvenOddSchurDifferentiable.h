@@ -108,7 +108,7 @@ public:
     //  X^dag Der_oe MeeInv Meo Y      (input on Odd parity)
     //  X^dag Der_eo MooInv Moe Y      (input on Even parity)
     // Use Mooee as nontrivial but gauge field indept
-    this->_Mat.Meooe   (V,tmp1);      // input parity → other parity
+    this->_Mat.Meooe   (V,tmp1);      // input parity -> other parity
     this->_Mat.MooeeInv(tmp1,tmp2);   // diagonal in 'other'
     if (input_odd) this->_Mat.MoeDeriv(ForceO,U,tmp2,DaggerNo);
     else           this->_Mat.MeoDeriv(ForceE,U,tmp2,DaggerNo);

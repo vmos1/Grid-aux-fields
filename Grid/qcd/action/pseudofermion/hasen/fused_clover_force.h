@@ -78,12 +78,13 @@
 // body's Lambda); Finish adds six full-grid colour-matrix lambdas and a half-grid Gamma.Lambda
 // temporary, which is less than one body's Lambda + Slambda peak.
 //
-// Options (clover_cmunu.h, both default off, both bit-identical): HASEN_GRID_CLOVER_STAPLE_CACHE=1
-// runs the Cmunu loop with the lambda-independent link products cached per gauge field (372 ->
-// 204 Cshifts per pass on a cache hit); HASEN_GRID_CLOVER_STENCIL=1 replaces the whole loop by
-// one PaddedCell exchange per field and site-local kernels (takes precedence over the cache);
-// HASEN_GRID_DEVICE_CB=1 (the device checkerboard switch) also moves the 12 lambda
-// setCheckerboard copies of FinishLinks to the device.
+// Options (clover_cmunu.h; all three default off and bit-identical on CUDA, see the
+// BIT-IDENTICAL notes there): HASEN_GRID_CLOVER_STAPLE_CACHE=1 runs the Cmunu loop with the
+// lambda-independent link products cached per gauge field (372 -> 204 Cshifts per pass on a
+// cache hit); HASEN_GRID_CLOVER_STENCIL=1 replaces the whole loop by one PaddedCell exchange
+// per field and site-local kernels (takes precedence over the cache); HASEN_GRID_DEVICE_CB=1
+// (the device checkerboard switch) also moves the 12 lambda setCheckerboard copies of
+// FinishLinks to the device.
 
 #include <Grid/Grid.h>
 
@@ -253,7 +254,7 @@ class FusedCloverForce {
       for (int k = 0; k < 6; k++) {
         for (const PropagatorField *L : halves) {
           Slambda = Gamma(positive_sigma[k]) * (*L);
-          lambda_h = TraceIndex<SpinIndex>(Slambda);  // WilsonImpl::TraceSpinImpl (WilsonImpl.h:183-185)
+          lambda_h = TraceIndex<SpinIndex>(Slambda);  // what WilsonImpl::TraceSpinImpl computes
           lambda_h.Checkerboard() = L->Checkerboard();  // TraceIndex returns the default cb
           // Host setCheckerboard, or the device-side copy under HASEN_GRID_DEVICE_CB=1
           // (clover_cmunu.h). Copy only: bit-identical.

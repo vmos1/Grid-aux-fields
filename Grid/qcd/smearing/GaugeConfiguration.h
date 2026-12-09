@@ -334,7 +334,8 @@ public:
   {
     // get the config, thin links by default
     // The plaquette below exists only for a GridLogDebug print; computing it costs a
-    // full-lattice reduction per call, so do it only when Debug logging is active. Nothing else reads impl_plaq: the returned field is unchanged.
+    // full-lattice reduction per call, so do it only when Debug logging is active. Nothing
+    // else reads impl_plaq: the returned field is unchanged.
     if (smeared)
     {
       if (smearingLevels)

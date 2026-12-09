@@ -253,7 +253,7 @@ public:
   // (deriv_num, "Force average size", FORCES summaries) holds the raw numbers too.  The
   // level's pulled-back smeared sum is logged once as "[level] batched smeared force ...",
   // with the stock norm definitions.  The LevelForces total keeps its stock meaning (post
-  // pullback, all actions).  deriv_us of a smeared action now excludes the pullback; the
+  // pullback, all actions).  Here deriv_us of a smeared action excludes the pullback; the
   // pullback time goes to LevelForces[level]'s deriv timer, printed by print_timer.
   //
   // HASEN_GRID_BATCH_SMEAR_CHECK=1 (read only with the gate on): also pulls back each

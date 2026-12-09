@@ -27,9 +27,12 @@
 // Two-flavour Schur-complement pseudofermion action for Wilson-Clover.
 //
 // Paired with a log-det action for the even-even block (QCDLogDetCompactCloverEOAction):
-//   det(M†M) = det(Mee†Mee) × det(Mpc†Mpc)
+//   det(M^dag M) = det(Mee^dag Mee) x det(Mpc^dag Mpc)
+// Both factors must come from the same operator, and that action takes only
+// CompactWilsonCloverFermion, so such a pairing instantiates FermionOp =
+// CompactWilsonCloverFermion (the default below is the non-compact WilsonCloverFermion).
 //
-// This action handles:  S_pf = Phi† (Mpc†Mpc)^{-1} Phi   [Phi on odd sublattice]
+// This action handles:  S_pf = Phi^dag (Mpc^dag Mpc)^{-1} Phi   [Phi on odd sublattice]
 //
 // Unlike TwoFlavourEvenOddPseudoFermionAction, this does NOT assume ConstEE.
 // The force includes clover contributions:
@@ -118,12 +121,13 @@ public:
 
     SchurDifferentiableOperator<Impl> Mpc(FermOp);
 
-    // Solve for X = (Mpc†Mpc)^{-1} Phi, Y = Mpc X
+    // Solve for X = (Mpc^dag Mpc)^{-1} Phi, Y = Mpc X
     X = Zero();
     DerivativeSolver(Mpc, PhiOdd, X);
     Mpc.Mpc(X, Y);
 
-    // 1. Standard hopping-term forces (MoeDeriv, MeoDeriv through SchurDeriv)
+    // 1. Standard hopping-term forces (MoeDeriv, MeoDeriv through
+    //    SchurDifferentiableOperator::MpcDeriv and MpcDagDeriv)
     Mpc.MpcDeriv(tmp, Y, X);
     dSdU = tmp;
     Mpc.MpcDagDeriv(tmp, X, Y);
@@ -155,7 +159,7 @@ public:
     dSdU = dSdU + tmp;
 
     // 3. Even-site clover force (chain rule through Mee^{-1})
-    //    W_e = Mee^{-1} Meo X,  Z_e = Mee^{-†} Moe† Y
+    //    W_e = Mee^{-1} Meo X,  Z_e = Mee^{-dag} Moe^dag Y
     FermionField W_e(fcbgrid), Z_e(fcbgrid), tmp1(fcbgrid);
 
     FermOp.Meooe(X, tmp1);

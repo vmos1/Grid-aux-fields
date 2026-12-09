@@ -1,53 +1,47 @@
 #!/bin/bash
 # =============================================================================
-# smoke16_puregrid.sh -- ONE 16^3x48 HMC trajectory of the pure-Grid
-# compact-Schur driver (src/gen_qcd_hasenbusch_tune_compact_schur.cc), run
+# smoke16_puregrid.sh -- ONE 16^3x48 HMC trajectory (more with SMOKE_N_TRAJ) of the
+# compact-Schur driver (production/hasen/gen_qcd_hasenbusch_tune_compact_schur.cc), run
 # inside an EXISTING allocation. This script never allocates and never submits.
 #
-# Purpose: pure-grid-hmc milestone M1 (__docs/2026_09_29_pure_grid_stock_build_plan.md
-# section 4): run the fork QUDA-off reference binary, and later the stock-Grid
-# binary, with IDENTICAL settings, then compare per-monomial forces, dH and the
-# plaquette. Every physics, solver, seed and launch knob below is HARD-CODED on
-# purpose. The only inputs are which binary runs and what the run is called.
+# Purpose: run two driver binaries (e.g. built on two Grid versions) with
+# IDENTICAL settings, then compare per-monomial forces, dH and the
+# plaquette. Every physics, tolerance and seed value below is fixed in this script.
+# Inputs: BIN and RUN (required); optional BASE, CFG_16, ENV_SCRIPT, RUNS_DIR, MPI_GEOM,
+# GRID_EXTRA_ARGS, SRUN_EXTRA, the MPICH_* overrides of section 7, the HASEN_GRID_* and
+# GRID_MG_* solver switches, STRANGE_EVEN, and the layout and checkpoint inputs below.
+# The ENV line records them.
 #
 # Usage (one line each):
 #   SLURM_JOB_ID=<id> BIN=<binary> RUN=<name> bash smoke16_puregrid.sh
-# e.g.
-#   SLURM_JOB_ID=<id> BIN=<hb>/bin/gen_qcd_hasenbusch_tune_compact_schur_puregrid_fork RUN=smoke16_fork bash smoke16_puregrid.sh
-#   SLURM_JOB_ID=<id> BIN=<hb>/bin/gen_qcd_hasenbusch_tune_compact_schur_stock RUN=smoke16_stock bash smoke16_puregrid.sh
-# The allocation comes from `bash ~/.claude/bin/alloc_gpu.sh 1 <hours>` and is
-# released with `release_alloc.sh <id>` (machines/perlmutter.md, "Allocations
-# go through wrappers only").
+# e.g. two builds of the driver:
+#   SLURM_JOB_ID=<id> BIN=<build A>/gen_qcd_hasenbusch_tune_compact_schur_fork RUN=smoke16_a bash smoke16_puregrid.sh
+#   SLURM_JOB_ID=<id> BIN=<build B>/gen_qcd_hasenbusch_tune_compact_schur_fork RUN=smoke16_b bash smoke16_puregrid.sh
 #
-# Output: runs/<YYYY_M_D>_<RUN>/hmc.log (unpadded date, machines/perlmutter.md
-# "Filesystems"). Line 1 is the ENV provenance line; per the conventions entry
-# of __docs/_SUM.md, that line, not this script, is the ground truth for what ran.
+# Output: runs/<YYYY_M_D>_<RUN>/hmc.log (unpadded date). Line 1 is the ENV
+# provenance line: that line, not this script, is the ground truth for what ran.
 #
 # Starting configuration. The driver has NO hot or tepid start. Without
 # IMPORT_CFG (and without CKPT_RESUME_TRAJ) it prints "No IMPORT_CFG -- cold
 # start." and calls SU<Nc>::ColdConfiguration (unit links; driver source, gauge
 # field block). A cold start with the default STOUT_NSMEAR=1 gives NaN smeared
-# links and -nan solves (README.md, "Cold-start caveat (NaN)"). So this smoke
-# imports the thermalized 16^3 ensemble config, as every 16^3 recipe does
-# (e.g. submit_scripts/hmc48_compact/three_level_recheck_tol11_16.sh). The M1
-# gate requires that anyway ("Both complete and read the config"), and on the
-# stock binary it exercises patch 02 (ILDG reader found_ildgLFN assert).
+# links and -nan solves. So this smoke imports the thermalized 16^3 ensemble
+# config, as every 16^3 run of this driver does; the import also exercises the
+# ILDG reader (its found_ildgLFN check).
 #
 # Seed. HMC_SEED_OFFSET=k shifts the fixed seeds {11..15} (serial RNG) and
-# {16..20} (parallel RNG) by k (driver source, RNG block). Both builds are
-# configured RNG_SITMO (identical Config.h apart from GRID_HAVE_QUDA), which
-# enables RNG_FAST_DISCARD: each site's generator is the master engine skipped
-# by its GLOBAL index (Grid/lattice/Lattice_rng.h, SeedFixedIntegers, identical
-# in fork and stock). The same seed therefore gives bit-identical momenta,
-# pseudofermion noise and Metropolis random number in both binaries, and would
-# even across decompositions. What differs is arithmetic after the draws (the
-# GPU sum reduction changed between the fork's April base and 3d3eff86; build
-# plan section 5), so agreement is to roundoff, not bitwise.
+# {16..20} (parallel RNG) by k (driver source, RNG block). With Grid's RNG_SITMO
+# (Config.h), which enables RNG_FAST_DISCARD, each site's generator is the master
+# engine skipped by its GLOBAL index (Grid/lattice/Lattice_rng.h, SeedFixedIntegers).
+# The same seed therefore gives bit-identical momenta, pseudofermion noise and
+# Metropolis random number in two binaries built with the same RNG, and would even
+# across decompositions. Two Grid versions can still differ in the arithmetic after
+# the draws (e.g. the GPU sum reduction), so agreement between them is to roundoff,
+# not bitwise.
 #
-# Layout overrides (2026-10-13, for the integrator-level gates of binary m9; unset =
-# the frozen recipe below, byte-identical to before). Read in section 1, BEFORE the
-# section-3 scrub, applied in section 5; same names and rules as the custom profile
-# of traj48_puregrid.sh (its header):
+# Layout overrides (for integrator-level tests; unset = the frozen recipe below). Read in
+# section 1, BEFORE the section-3 scrub, applied in section 5; same names and rules as the
+# custom profile of traj48_puregrid.sh (its header):
 #   legacy family: CUSTOM_STRANGE_LEVEL=middle, CUSTOM_STRANGE_INNER_MULT,
 #                  CUSTOM_TAIL_LEVEL (outer|inner|middle), CUSTOM_STRANGE_RUNGS,
 #                  DIAG_GAUGE_INNER_MULT (1..4)
@@ -58,8 +52,8 @@
 # Exactly one family per run. The ENV line records the resolved knobs (STRANGE_LEVEL,
 # STRANGE_INNER_MULT, STRANGE_RUNGS, LEVEL_* fields appended at its end).
 #
-# Checkpoint inputs (2026-11-23, for the checkpoint write and read-back gate of a new Grid
-# base; unset = the frozen recipe: one trajectory, no checkpoint, as before). Read in
+# Checkpoint inputs (for a checkpoint write and read-back test, e.g. of a new Grid base;
+# unset = the frozen recipe: one trajectory, no checkpoint). Read in
 # section 1, BEFORE the section-3 scrub clears CKPT_*, applied in section 5:
 #   SMOKE_N_TRAJ=<n>            trajectories (default 1)
 #   SMOKE_CKPT_DIR=<dir>        an existing folder: the driver's checkpointer saves
@@ -72,9 +66,10 @@
 #                               resumed run its own folder holding links to the two files.
 # The ENV line records them (N_TRAJ, and CKPT_DIR, CKPT_RESUME_TRAJ appended at its end).
 #
-# Estimated wall time: the identical physics on the QUDA hybrid took 130 s for
-# trajectory 1 on 4 GPUs (runs/2026_7_11_three_level_recheck_tol11_16/case_qf2.log);
-# pure Grid CG is expected to be several times slower. Timeout is 60 min.
+# Estimated wall time, with the multigrid on rungs 0 and 1 (HASEN_GRID_MG_RUNGS=0,1,
+# HASEN_GRID_MG_HEATBATH_RUNGS=0,1, MPI_GEOM=1.1.2.2): about 39 s per trajectory on
+# 4 GPUs, plus startup. The default routes (CG on every rung) are not timed here.
+# Timeout is 60 min.
 # =============================================================================
 set -o pipefail
 
@@ -125,8 +120,7 @@ JOB_STATE=$(squeue -h -j "$SLURM_JOB_ID" -o %T 2>/dev/null | head -1)
 # ---- 2. Environment + loader check -------------------------------------------
 # machines/perlmutter.sh pins cray-mpich 9.0.1 + cudatoolkit 12.9 and sets
 # LD_LIBRARY_PATH from CRAY_LD_LIBRARY_PATH plus the MPFR lib. Without it the
-# binary dies with libcudart.so.13 / libmpfr.so.4, exit 127 (machines/perlmutter.md,
-# "Build and runtime environment"; _SUM.md perlmutter-ops).
+# binary dies with libcudart.so.13 / libmpfr.so.4, exit 127.
 # shellcheck source=/dev/null
 ENV_SCRIPT=${ENV_SCRIPT:-$WORKFLOW/machines/perlmutter.sh}
 source "$ENV_SCRIPT" || die "sourcing $ENV_SCRIPT failed"
@@ -134,45 +128,36 @@ set -u
 
 LDD_OUT=$(ldd "$BIN" 2>&1) || die "ldd failed on $BIN: $LDD_OUT"
 N_NOTFOUND=$(printf '%s\n' "$LDD_OUT" | grep -c 'not found' || true)
-N_QUDA=$(printf '%s\n' "$LDD_OUT" | grep -ci 'libquda' || true)
 if [ "$N_NOTFOUND" -ne 0 ]; then
   printf '%s\n' "$LDD_OUT" | grep 'not found' >&2
-  die "ldd reports $N_NOTFOUND unresolved librar(y/ies) for $BIN (see machines/perlmutter.md)"
+  die "ldd reports $N_NOTFOUND unresolved librar(y/ies) for $BIN (see the loader notes in machines/perlmutter.sh)"
 fi
-[ "$N_QUDA" -eq 0 ] || die "ldd shows libquda in $BIN; this smoke is for pure-Grid builds only"
 
 # ---- 3. Clear every knob this smoke does not set -----------------------------
-# A stray variable from the caller's shell would silently change the run, or
-# kill it: in a pure-Grid build HASEN_MG_RUNG / HASEN_QUDA_CG_RUNGS /
-# HASEN_QUDA_CG_TAIL / HASEN_QUDA_FORCE_LOGDET exit(1) with "requires a QUDA
-# build" (driver source). Families cleared:
-#   QUDA_*, HASEN_*, HMC_MG_*, USE_HMC_MG  QUDA / MG routing (driver + fork headers)
+# A stray variable from the caller's shell would silently change the run.
+# Families cleared:
+#   HASEN_*                                driver knobs (ladder, levels, rung routes)
 #   FORCES_*                               FORCES_ONLY mode (NOT used here)
-#   CKPT_*                                 checkpointer (off: no config written)
-#   TXQCD_*, WCF_*                         fork-library env gates (all default off;
-#                                          WCF_LOGDET_GPU/_DERIV_GPU also in the carried
-#                                          LogDet header, off until audited, build plan s.6)
-#   LAMBDA_MN2                             fork-only MN2 knob; stock Integrator_algorithm.h
-#                                          has no such env
-#   INTEGRATOR_VERBOSE_MEM                 MemoryManager::Print gate (patch 03)
+#   CKPT_*                                 checkpointer (off unless SMOKE_CKPT_DIR, header)
+#   WCF_*                                  log-det action switches, so their defaults apply
+#                                          (WCF_LOGDET_GPU and WCF_LOGDET_DERIV_GPU ON under
+#                                          CUDA, WCF_BUFFERS_TRANSIENT off)
+#   INTEGRATOR_VERBOSE_MEM                 MemoryManager::Print gate (Integrator.h)
 #   NO_METROP, IMPORT_CFG                  reset, then set below as needed
-#   STRANGE_EVEN is KEPT since 2026-10-02: it is a pure-Grid option (even-parity strange
-#   pseudofermion, paired automatically with the odd-block log-det, L189); the caller sets it.
+#   STRANGE_EVEN is KEPT: a driver option (even-parity strange pseudofermion, paired
+#   automatically with the odd-block log-det that det S_ee needs); the caller sets it.
 while read -r v; do
   unset "$v"
-done < <(compgen -e | grep -E '^(QUDA_|HASEN_|HMC_MG_|USE_HMC_MG$|FORCES_|CKPT_|TXQCD_|WCF_|LAMBDA_MN2$|INTEGRATOR_VERBOSE_MEM$|NO_METROP$|IMPORT_CFG$)' | grep -v -E '^(HASEN_GRID_|GRID_MG_)')
-# Kept on purpose (not scrubbed): every HASEN_GRID_* switch of the pure-Grid rung solvers
-# and GRID_MG_*, the multigrid tunables. HASEN_GRID_MG_RUNGS (M2,
-# 2026_09_29_pure_grid_m2_mg_solver_design.md) and, since M3, HASEN_GRID_MG_HEATBATH_RUNGS,
+done < <(compgen -e | grep -E '^(HASEN_|FORCES_|CKPT_|WCF_|INTEGRATOR_VERBOSE_MEM$|NO_METROP$|IMPORT_CFG$)' | grep -v -E '^(HASEN_GRID_|GRID_MG_)')
+# Kept on purpose (not scrubbed): every HASEN_GRID_* switch of the rung solvers and
+# GRID_MG_*, the multigrid tunables. HASEN_GRID_MG_RUNGS, HASEN_GRID_MG_HEATBATH_RUNGS,
 # HASEN_GRID_MIXED_CG_RUNGS and HASEN_GRID_MIXED_CG_HEATBATH_RUNGS select the routes; the
 # driver parses each strictly and exits on a bad or conflicting list. Unset = the plain-CG
 # default binary behaviour; the ENV line below records them.
-N_QUDA_ENV=$(compgen -e | grep -c '^QUDA_' || true)
-[ "$N_QUDA_ENV" -eq 0 ] || die "QUDA_* variables still set after clearing"
-# ---- production defaults (2026-10-02): every validated speed-up ON unless the caller says
-# otherwise; override with VAR=0 (a bit-identity check against an older reference run needs
-# all four at 0). A binary that predates a switch runs without it, with a warning.
-# Force-cost analysis s.7.5; one-page summary 2026_10_02_pure_grid_speedup_summary.md.
+# ---- production defaults: every validated speed-up ON unless the caller says
+# otherwise; override with VAR=0 (a bit-identity check against a run made without these
+# switches sets all seven to 0). A binary that predates a switch runs without it, with a
+# warning.
 for v in HASEN_GRID_FUSED_CLOVER_FORCE HASEN_GRID_DEVICE_CB HASEN_GRID_BATCH_SMEAR HASEN_GRID_IMPORT_SKIP HASEN_GRID_SHARE_FIELDSTRENGTH HASEN_GRID_GPU_CLOVER_INV HASEN_GRID_CLOVER_STENCIL; do
   if [ -z "${!v:-}" ]; then
     if [ "$(grep -c -a -F "$v" "$BIN" || true)" -gt 0 ]; then
@@ -185,47 +170,43 @@ done
 
 # ---- 4. Physics (16^3x48 cl3 ensemble) ---------------------------------------
 # Every value is exported even where it equals a compiled default, so neither
-# binary's params.h (include/params.h, identical to Grid-TXQCD/production/params.h)
-# nor a future source default can differ between the two runs.
-export LATT=16.16.16.48                                   # include/params.h lattice_size()
+# binary's params.h nor a future source default can differ between the two runs.
+export LATT=16.16.16.48                                   # params.h lattice_size()
 export IMPORT_CFG=${CFG_16:-$BASE/data/cl3_16_48_b6p1_m0p2450_a_cfg_11100.lime}   # 16^3 recipes; ILDG, 113 MB
 [ -f "$IMPORT_CFG" ] || die "starting configuration not found: $IMPORT_CFG"
-export BETA=6.1                                           # include/params.h
-export CSW=1.24930970916466                               # include/params.h
-# U0: the driver's LOCAL default is 1.0 and shadows params.h (0.8326...); the
-# wrong U0 was the 48^3 blow-up root cause (driver source comment at the LW
-# gauge action; __docs/_TOC.md u0-48cube). cl3 16^3 b6.1 value:
+export BETA=6.1                                           # params.h
+export CSW=1.24930970916466                               # params.h
+# U0, the mean-field u0 of the Luscher-Weisz rectangle coefficient -beta/(20 u0^2): the
+# driver's own default is 1.0 (tree level), so the ensemble's value is always set.
+# cl3 16^3 b6.1 value:
 export U0=0.832605301399891
-export MASS_LIGHT=-0.245                                  # include/params.h; must equal ladder[0]
-# MASS_STRANGE: every 16^3 driver recipe uses -0.2050 (three_level_recheck_tol11_16.sh,
-# gridcg_ladder_short_traj_16.sbatch), not params.h's -0.2450. Kept for comparability.
+export MASS_LIGHT=-0.245                                  # params.h; must equal ladder[0]
+# MASS_STRANGE: -0.2050, not params.h's -0.2450; the same strange mass as
+# forces16_puregrid.sh, so the 16^3 runs stay comparable.
 export MASS_STRANGE=-0.2050
-export STOUT_RHO=0.125 STOUT_NSMEAR=1                     # include/params.h; ensemble metadata
-                                                          # (run_probe_grid_mg.sh STOUT_* note)
-# Strange RHMC bounds: the driver defaults, as used by every 16^3 recipe
-# (48^3 needs 0.4/35, chroma_match_sop_48.sh; not 16^3).
+export STOUT_RHO=0.125 STOUT_NSMEAR=1                     # params.h; ensemble metadata
+# Strange RHMC bounds: the driver defaults, as used by every 16^3 run
+# (the 48^3 launchers set their own).
 export RAT_LO=1e-4 RAT_HI=100 RAT_DEGREE=20
 
 # ---- 5. Hasenbusch ladder + integrator ----------------------------------------
 # HASEN_LADDER format (driver source): comma-separated, no spaces needed,
 # STRICTLY increasing light->heavy, >= 2 masses, first = MASS_LIGHT, last = the
 # bare-det tail mass (no Pauli-Villars). Unset = single-level baseline (one Schur
-# monomial + LogDet, no ratio rungs). This 3-mass ladder is the one the 16^3
-# same-seed two-binary A/B at tol 1e-11/1e-12 used
-# (submit_scripts/hmc48_compact/three_level_recheck_tol11_16.sh): 2 ratio rungs
-# (PF0, PF1) + tail at -0.10, so the carried TwoFlavourSchurCloverRatioAction
-# header is exercised too.
+# monomial + LogDet, no ratio rungs). This 3-mass ladder gives 2 ratio rungs
+# (PF0, PF1) + a tail at -0.10, so the ratio action (TwoFlavourSchurCloverRatioAction)
+# is exercised too.
 export HASEN_LADDER=-0.245,-0.20,-0.10
-export INTEGRATOR=ForceGradient                           # chroma_match_sop_48.sh + 16^3 A/B recipe
-# Level layout. With no override (the recipe): HASEN_TAIL_LEVEL=outer (driver default; the
-# 16^3 recipe leaves it unset), 2-level integrator (fermions / gauge) with HASEN_STRANGE_LEVEL
-# unset (cleared above), GAUGE_INNER_MULT=2 (driver default = chroma_match_sop_48.sh). The
+export INTEGRATOR=ForceGradient                           # as in production
+# Level layout. With no override (the recipe): HASEN_TAIL_LEVEL=outer (the driver default,
+# exported to pin it), 2-level integrator (fermions / gauge) with HASEN_STRANGE_LEVEL
+# unset (cleared above), GAUGE_INNER_MULT=2 (driver default, the production value). The
 # header's overrides change only what they name; with the level family nothing legacy is
 # exported, because the driver refuses a run that carries both families.
 LEVEL_MULT_TAG=none
 if [ "$LEVEL_FAMILY" = yes ]; then
   unset GAUGE_INNER_MULT                                  # not scrubbed in section 3; a caller's value would trip the driver's both-families check
-  [ "$(grep -c -a -F HASEN_LEVEL_LIGHT "$BIN" || true)" -gt 0 ] || die "$BIN does not contain HASEN_LEVEL_LIGHT: a binary older than _stock_m9 would silently ignore CUSTOM_LEVEL_*"
+  [ "$(grep -c -a -F HASEN_LEVEL_LIGHT "$BIN" || true)" -gt 0 ] || die "$BIN does not contain HASEN_LEVEL_LIGHT: a binary without the level assignment would silently ignore CUSTOM_LEVEL_*"
   for g in LIGHT STRANGE TAIL GAUGE; do
     v=L_$g
     [[ "${!v}" =~ ^[0-3]$ ]] || die "CUSTOM_LEVEL_$g must be 0..3 (all four of CUSTOM_LEVEL_LIGHT/STRANGE/TAIL/GAUGE are required), got '${!v}'"
@@ -254,10 +235,9 @@ else
 fi
 [ -z "$L_STRANGE_RUNGS" ] || export HASEN_STRANGE_RUNGS=$L_STRANGE_RUNGS
 # TRAJL is MANDATORY: the driver exits "FATAL: TRAJL is not set" before the
-# config load. sqrt(2)/4, the benchmark value (driver FATAL message; SOP):
+# config load. The 16^3 recipe uses sqrt(2)/4:
 export TRAJL=0.35355339059327379
-# MDSTEPS=4: 16^3 recipes (MDSTEPS=20 timed out at 30 min on 1 GPU,
-# gridcg_ladder_short_traj_16.sbatch header; the A/B recipe used 4).
+# MDSTEPS=4 outer steps per trajectory, the 16^3 recipe (forces16_puregrid.sh too).
 export MDSTEPS=4
 export N_TRAJ=$S_N_TRAJ                                   # 1 unless SMOKE_N_TRAJ (header)
 # Checkpointer (header, "Checkpoint inputs"): off unless SMOKE_CKPT_DIR is given.
@@ -270,42 +250,39 @@ fi
 # post-MD one; dH ("Total H after trajectory ... dH =") is printed either way.
 
 # ---- 6. Seed + tolerances -----------------------------------------------------
-# 200 = the seed of the 16^3 two-binary A/B (three_level_recheck_tol11_16.sh).
+# Seed offset 200, also forces16_puregrid.sh's default, so a FORCES_STIFFNESS pass there
+# draws the same momenta and heatbath noise as this trajectory.
 export HMC_SEED_OFFSET=200
-# Production tolerances (__docs/_SUM.md conventions: 1e-11 force / 1e-12 action;
-# chroma_match_sop_48.sh). Driver defaults are 1e-6 deriv / 1e-8 action / 1e-8
-# strange, so all three are set. Strange 1e-9 = the 2026-07-13 production
-# decision (chroma_match_sop_48.sh line 37).
+# Production tolerances: 1e-11 force / 1e-12 action / 1e-9 strange multishift.
+# Driver defaults are 1e-6 deriv / 1e-8 action / 1e-8 strange, so all three are set.
 export TUNE_CG_TOL_DERIV=1e-11
 export TUNE_CG_TOL_ACTION=1e-12
 export TUNE_CG_TOL_STRANGE=1e-9
 
 # ---- 7. MPI / comms / threads -------------------------------------------------
-# Pure-Grid comms set = the probe wrapper's
-# (6_benchmarks/grid_quda_wilson_clover/perlmutter/run_probe_grid_mg.sh; port
-# plan 2026_09_29_pure_grid_port_plan.md s.3.1 and s.7: never evaluate pure Grid
-# under chroma_match_sop_48.sh's --comms-sequential --shm-mpi 1 settings), with
-# MPICH GPU IPC + GPU-direct RDMA ON by default since 2026-10-02 (L187; the June "=0"
-# rule predated the select_gpu + --gpu-bind=none model). Caller-overridable (=0). On one
+# Comms flags: --comms-overlap with --shm-mpi 0, never --comms-sequential
+# --shm-mpi 1 (those inflate Grid's clover solve 5.16x). MPICH GPU IPC + GPU-direct
+# RDMA ON by default: 9-35% faster per force piece, forces identical. Hangs with them
+# on come from per-task CUDA_VISIBLE_DEVICES without --gpu-bind=none; the select_gpu
+# wrapper (section 9) sets the device per rank under --gpu-bind=none instead.
+# Caller-overridable (=0). On one
 # node with --shm-mpi 0 the halo goes through Grid's own nvlink shm, so these mostly
 # affect Cshift and the MG coarse halos here.
 export SLURM_CPU_BIND=cores
 export MPICH_GPU_SUPPORT_ENABLED=1
 export MPICH_GPU_IPC_ENABLED=${MPICH_GPU_IPC_ENABLED:-1} MPICH_RDMA_ENABLED_CUDA=${MPICH_RDMA_ENABLED_CUDA:-1}
 export MPICH_GPU_EAGER_REGISTER_HOST_MEM=${MPICH_GPU_EAGER_REGISTER_HOST_MEM:-0} MPICH_GPU_NO_ASYNC_MEMCPY=${MPICH_GPU_NO_ASYNC_MEMCPY:-0}
-export MPICH_OFI_NIC_POLICY=GPU                           # halo-nic fix (L122); inert on 1 node
-export OMP_NUM_THREADS=8                                  # run_probe_grid_mg.sh
-# Decomposition: 4 ranks split T, as every 4-rank 16^3 driver recipe does
-# (three_level_recheck_tol11_16.sh: --mpi 1.1.1.4); local volume 16.16.16.12.
+export MPICH_OFI_NIC_POLICY=GPU                           # NIC nearest each rank's GPU (default BLOCK cut halo bandwidth); inert on 1 node
+export OMP_NUM_THREADS=8
+# Decomposition: 4 ranks split T (--mpi 1.1.1.4) by default; local volume 16.16.16.12.
 # MPI_GEOM is overridable (4 ranks in every case): the Grid-MG runs need 1.1.2.2, because
 # 1.1.1.4 leaves a level-1 coarse T extent of 3 that the fp32 SIMD layout cannot split
 # (test_grid_mg_odd.cc header). Runs to be compared must share the same MPI_GEOM.
 MPI_GEOM=${MPI_GEOM:-1.1.1.4}
 NTASKS=4
-# Grid flags from run_probe_grid_mg.sh. No --device-mem: the cap exists for the
-# MG PaddedCell raw allocations (run_probe_grid_mg.sh DEVICE_MEM_MB note), this
-# run is CG only, the C2 probe ran with Grid's default, and the cache size does
-# not change arithmetic. Add it at M2 when MG enters.
+# No --device-mem: the cap leaves device room for the MG's PaddedCell raw allocations,
+# which matters at 48^3, not here; Grid's default cache is used, and the cache size
+# does not change arithmetic.
 GRID_ARGS=(--grid "$LATT" --mpi "$MPI_GEOM" --accelerator-threads 8 --shm 2048 --shm-mpi 0 --comms-overlap)
 # GRID_EXTRA_ARGS (optional, unset = none, the recipe above unchanged): Grid flags appended as
 # given, word-split, e.g. "--log Error,Warning,Message,Performance" to see GridLogPerformance
@@ -314,7 +291,7 @@ read -r -a GRID_EXTRA_WORDS <<< "${GRID_EXTRA_ARGS:-}"
 GRID_ARGS+=("${GRID_EXTRA_WORDS[@]}")
 
 # ---- 8. Run directory (refuse to overwrite) -----------------------------------
-DATE_TAG=$(date +%Y_%-m_%-d)                              # unpadded, runs/ convention
+DATE_TAG=$(date +%Y_%-m_%-d)                              # unpadded month and day
 RUNS_DIR=${RUNS_DIR:-$BASE/runs}
 RUN_DIR=$RUNS_DIR/${DATE_TAG}_${RUN}
 [ -e "$RUN_DIR" ] && die "run directory already exists, refusing to overwrite: $RUN_DIR"
@@ -322,14 +299,13 @@ mkdir "$RUN_DIR" || die "cannot create $RUN_DIR"
 LOG=$RUN_DIR/hmc.log
 
 # ---- 9. select_gpu wrapper + srun step shape ----------------------------------
-# 1:1 local rank -> GPU + NUMA domain (paboyle model), verbatim from
-# run_probe_grid_mg.sh. It needs --gpu-bind=none: --gpu-bind=closest breaks CUDA
-# IPC and hangs (_SUM.md halo-nic; port plan s.7). --cpus-per-task=32 with
+# 1:1 local rank -> GPU + NUMA domain. It needs --gpu-bind=none: --gpu-bind=closest
+# breaks CUDA IPC and hangs. --cpus-per-task=32 with
 # --cpu-bind=cores puts local rank i on NUMA domain i (4 tasks own the node).
 SELECT_GPU=$RUN_DIR/select_gpu
 printf '%s\n' \
   '#!/bin/bash' \
-  '# 1:1 local rank -> GPU + NUMA binding; copied from run_probe_grid_mg.sh' \
+  '# 1:1 local rank -> GPU + NUMA binding' \
   'export GPU=$SLURM_LOCALID' \
   'export NUMA=$SLURM_LOCALID' \
   'export CUDA_VISIBLE_DEVICES=$GPU' \
@@ -337,7 +313,7 @@ printf '%s\n' \
 chmod +x "$SELECT_GPU"
 
 # --export=ALL passes this whole environment to every rank (an --export without
-# ALL strips it: the ~10 s exit-1 "shell variable" failure, machines/perlmutter.md).
+# ALL strips it: the ~10 s exit-1 "shell variable" failure).
 # SRUN_EXTRA (optional, space-separated) is appended verbatim, e.g. SRUN_EXTRA=--overlap
 # when another step (a library build) already holds the node's cores and GPUs.
 SRUN=(srun --jobid="$SLURM_JOB_ID" -N 1 -n "$NTASKS" --ntasks-per-node=4
@@ -345,8 +321,8 @@ SRUN=(srun --jobid="$SLURM_JOB_ID" -N 1 -n "$NTASKS" --ntasks-per-node=4
       --export=ALL --chdir="$RUN_DIR" ${SRUN_EXTRA:+$SRUN_EXTRA})
 
 # ---- 10. Gated NUMA binding ---------------------------------------------------
-# HARD GATE, not a print (machines/perlmutter.md "Node binding"; L104; job
-# 58201154 died because the bad binding was printed and not acted on). This
+# HARD GATE, not a print: a mis-bound rank makes select_gpu abort, so a check
+# that only printed the binding would let such a run start and die. This
 # runs exactly what select_gpu will run on every rank (numactl -m i -N i), the
 # 4-rank form of `numactl -m 0 -N 0 true || exit 1`.
 if ! "${SRUN[@]}" "$SELECT_GPU" true; then
@@ -363,13 +339,13 @@ GRID_SHA=${GRID_HASH_LINE:0:40}
 GRID_SHA=${GRID_SHA:-unknown}
 case "$GRID_HASH_LINE" in *uncommit*) GRID_DIRTY=yes ;; *) GRID_DIRTY=no ;; esac
 
-printf 'ENV SMOKE16_PUREGRID RUN=%s JOBID=%s BIN=%s BIN_SHA256=%s GRID_SHA=%s GRID_DIRTY=%s LATT=%s MPI=%s NTASKS=%s IMPORT_CFG=%s SEED=%s N_TRAJ=%s MDSTEPS=%s TRAJL=%s INTEGRATOR=%s GAUGE_INNER_MULT=%s LADDER=%s TAIL_LEVEL=%s MASS_LIGHT=%s MASS_STRANGE=%s CSW=%s BETA=%s U0=%s STOUT_RHO=%s STOUT_NSMEAR=%s RAT=%s/%s/%s TOL_DRV=%s TOL_ACT=%s TOL_STRANGE=%s METROP=on QUDA_ENV=%s MPICH_IPC=%s MPICH_RDMA=%s GRID_MG_RUNGS=%s GRID_MG_HB=%s GRID_MIXED=%s GRID_MIXED_HB=%s GRID_MG_ENV="%s" GRID_FLAGS="%s" STRANGE_LEVEL=%s STRANGE_INNER_MULT=%s STRANGE_RUNGS=%s LEVEL_LIGHT=%s LEVEL_STRANGE=%s LEVEL_TAIL=%s LEVEL_GAUGE=%s LEVEL_MULT=%s CKPT_DIR=%s CKPT_RESUME_TRAJ=%s\n' \
+printf 'ENV SMOKE16_PUREGRID RUN=%s JOBID=%s BIN=%s BIN_SHA256=%s GRID_SHA=%s GRID_DIRTY=%s LATT=%s MPI=%s NTASKS=%s IMPORT_CFG=%s SEED=%s N_TRAJ=%s MDSTEPS=%s TRAJL=%s INTEGRATOR=%s GAUGE_INNER_MULT=%s LADDER=%s TAIL_LEVEL=%s MASS_LIGHT=%s MASS_STRANGE=%s CSW=%s BETA=%s U0=%s STOUT_RHO=%s STOUT_NSMEAR=%s RAT=%s/%s/%s TOL_DRV=%s TOL_ACT=%s TOL_STRANGE=%s METROP=on MPICH_IPC=%s MPICH_RDMA=%s GRID_MG_RUNGS=%s GRID_MG_HB=%s GRID_MIXED=%s GRID_MIXED_HB=%s GRID_MG_ENV="%s" GRID_FLAGS="%s" STRANGE_LEVEL=%s STRANGE_INNER_MULT=%s STRANGE_RUNGS=%s LEVEL_LIGHT=%s LEVEL_STRANGE=%s LEVEL_TAIL=%s LEVEL_GAUGE=%s LEVEL_MULT=%s CKPT_DIR=%s CKPT_RESUME_TRAJ=%s\n' \
   "$RUN" "$SLURM_JOB_ID" "$(basename "$BIN")" "$BIN_SHA256" "$GRID_SHA" "$GRID_DIRTY" \
   "$LATT" "$MPI_GEOM" "$NTASKS" "$(basename "$IMPORT_CFG")" "$HMC_SEED_OFFSET" "$N_TRAJ" \
   "$MDSTEPS" "$TRAJL" "$INTEGRATOR" "${GAUGE_INNER_MULT:-none}" "$HASEN_LADDER" "${HASEN_TAIL_LEVEL:-none}" \
   "$MASS_LIGHT" "$MASS_STRANGE" "$CSW" "$BETA" "$U0" "$STOUT_RHO" "$STOUT_NSMEAR" \
   "$RAT_LO" "$RAT_HI" "$RAT_DEGREE" "$TUNE_CG_TOL_DERIV" "$TUNE_CG_TOL_ACTION" \
-  "$TUNE_CG_TOL_STRANGE" "$N_QUDA_ENV" "$MPICH_GPU_IPC_ENABLED" "$MPICH_RDMA_ENABLED_CUDA" \
+  "$TUNE_CG_TOL_STRANGE" "$MPICH_GPU_IPC_ENABLED" "$MPICH_RDMA_ENABLED_CUDA" \
   "${HASEN_GRID_MG_RUNGS:-none}" "${HASEN_GRID_MG_HEATBATH_RUNGS:-none}" \
   "${HASEN_GRID_MIXED_CG_RUNGS:-none}" "${HASEN_GRID_MIXED_CG_HEATBATH_RUNGS:-none}" \
   "$(compgen -e | grep -E '^(GRID_MG_|HASEN_GRID_|STRANGE_EVEN$)' | while read -r v; do printf '%s=%s ' "$v" "${!v}"; done)" \
@@ -386,8 +362,7 @@ printf 'ENV SMOKE16_PUREGRID RUN=%s JOBID=%s BIN=%s BIN_SHA256=%s GRID_SHA=%s GR
 } >> "$LOG"
 
 # ---- 12. Launch (one trajectory) ----------------------------------------------
-# timeout wrapper: every run keeps one (_SUM.md perlmutter-ops); an aborted
-# step can also leave srun hung (port plan s.7 "Hung srun after an abort").
+# timeout wrapper: every run keeps one; an aborted step can also leave srun hung.
 echo "running $(basename "$BIN") -> $LOG"
 timeout -k 60s 60m "${SRUN[@]}" "$SELECT_GPU" "$BIN" "${GRID_ARGS[@]}" >> "$LOG" 2>&1
 rc=$?

@@ -1104,8 +1104,8 @@ public:
 		     Fd,
 		     scalar(0.0),  // wipe out C
 		     Cd);
-    // Every caller exports C with a kernel on the GEMM's stream next: no
-    // device-wide wait (was synchronise()).
+    // Every caller exports C with a kernel on the GEMM's stream next, so
+    // stream order suffices: no device-wide synchronise().
     BLAS.streamOrdered();
   }
 

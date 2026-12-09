@@ -24,7 +24,10 @@
 *************************************************************************************/
 /*  END LEGAL */
 #pragma once
-// Fast ImportGauge for the compact clover operator, outside libGrid.
+// Fast ImportGauge for the compact clover operator, header-only. libGrid's compiled
+// CompactWilsonCloverFermion::ImportGauge stays the stock computation (it only ends with
+// MarkTriangleWritten(-1), for SharedOperatorFields.h); callers reach this path through
+// GuardedImportGauge (see Dispatch below).
 //
 // FastImportGauge(op, U) reproduces CompactWilsonCloverFermion<Impl, CompactCloverHelpers<Impl>>
 // ::ImportGauge (CompactWilsonCloverFermionImplementation.h) phase by
@@ -52,7 +55,8 @@
 //     exact copy) so that the import never moves the clover fields through the host.
 //
 // Three more switches, each read once, DEFAULT ON (default_on_switch.h: unset, empty or 1 = the
-// fast path; 0 = the original code above, upstream's calls; any other value exits with an error):
+// fast path; 0 = the stock helper calls described above; any other value stops the run with an
+// error message and a GRID_ASSERT):
 //   HASEN_GRID_FS_STENCIL           the six field-strength fields through a padded stencil
 //                                   (FieldStrengthStencil below), bit-identical.
 //   HASEN_GRID_FAST_LINKS           the doubled-link store with cached lattice coordinates and
@@ -146,8 +150,9 @@ struct FastImportSupported<CompactWilsonCloverFermion<WilsonImplF, CompactClover
 //   Vup = U_nu(x+mu) (adj(U_mu(x+nu)) adj(U_nu(x)))          StapleUpper
 //   Vdn = adj(U_nu(x+mu-nu)) (adj(U_mu(x-nu)) U_nu(x-nu))    StapleLower
 //   v = Vup - Vdn;  vu = v u;  FS = u v + vu(x-mu);  FS = 0.125 (FS - adj(FS))
-// with v and vu at x-mu recomputed from the links around x-mu. Bit-identical to the chain (aim;
-// a unit test compares the six fields with max |diff|). Also with the switch: the
+// with v and vu at x-mu recomputed from the links around x-mu. Bit-identical to the chain on
+// CUDA builds (HasenOpaque, padded_helpers.h); production/hasen/tests/test_fast_import.cc
+// compares the six fields by max |diff| (its FSSTENCIL lines). Also with the switch: the
 // field-strength cache's key test reads the links with the coalesced peek (exact copy).
 // Memory per call: the padded GaugeField and one padded colour matrix transient; persistent the
 // stencil table (27 x 16 B per padded outer site) and Face_exchange's static face buffers for
@@ -606,7 +611,8 @@ inline void HasenGaugeToSingle(GFF &Uf, const GFD &Ud) {
 // is accumulated as a colour matrix: the fill kernels' values (0, +-F, +-iF), each term
 // multiplied by its csw and added in the stock order, + diag_mass on the spin-diagonal blocks,
 // with HasenOpaque at the stock's kernel boundaries; then ConvertLayout's index map. Same
-// values, same operations: bit-identical (aim; a unit test compares the fields). No
+// values, same operations: bit-identical on CUDA builds (HasenOpaque); test_fast_import.cc
+// compares Diagonal and Triangle with the stock import's. No
 // CloverField is allocated (with HASEN_GRID_GPU_CLOVER_INV=1; the host inversion still takes
 // one, never opened on the device).
 inline bool FusedCloverBuildEnabled() {

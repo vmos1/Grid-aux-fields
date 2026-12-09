@@ -170,9 +170,9 @@ inline int CartesianLexIndex(CartesianCommunicator *comm)
 //     ping-pong buffer supplied by the caller: work holds at least P*chunk
 //     elements (P as for buf) in the memory space of buf.  A caller that
 //     gathers again and again (the dense coarse-coarse apply, every coarsest-
-//     level solve of a multigrid) keeps one: made per call it was a device
-//     allocation and free each time, and new memory to the MPI library, which
-//     had to register it (or open its IPC handle) again before the first send.
+//     level solve of a multigrid) keeps one: made per call it would be a
+//     device allocation and free each time, and new memory to the MPI library,
+//     which must register it (or open its IPC handle) before the first send.
 /////////////////////////////////////////////////////////////////////////////
 template<class T>
 void CartesianRingAllGather(CartesianCommunicator *comm, T *buf, uint64_t chunk, T *work, int dim=-1)

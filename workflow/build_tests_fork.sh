@@ -1,16 +1,13 @@
 #!/bin/bash
-# Build the four standalone helper tests of production/hasen against this fork's
-# Grid build (BUILD, pure Grid, no QUDA), out of source: binaries in
-# BUILD/production/hasen/, then copied to INSTALL_BIN. Same flags and checks as
-# build_driver_fork.sh; one niced nvcc compile per test (login-node safe).
+# Build the four standalone helper tests of production/hasen against this repository's
+# Grid build (BUILD), out of source: binaries in
+# BUILD/production/hasen/, then copied to INSTALL_BIN. Same compiler flags as
+# build_driver_fork.sh (the HDF5 libraries stay in the link), an ldd check per binary;
+# one niced nvcc compile per test (login-node safe).
 #   test_grid_mg_odd         production/hasen/src/grid_mg/test_grid_mg_odd.cc
 #   test_fused_clover_force  production/hasen/tests/test_fused_clover_force.cc
 #   test_cmunu_stencil       production/hasen/tests/test_cmunu_stencil.cc
 #   test_fast_import         production/hasen/tests/test_fast_import.cc
-# Retired (branch mg-cleanup, 2026-12-03): test_mg_upstream_ab, the side-by-side solve test of
-# the deprecated-class and the upstream-class multigrid. The deprecated one was removed, and the
-# source with it (src/grid_mg/test_mg_upstream_ab.cc, in git history up to 203d60df); its last
-# binary is runs/2026_12_2_mg_upstream_hmc/bin/test_mg_upstream_ab.
 # Env overrides: TREE, BUILD, INSTALL_BIN, TESTS (space-separated subset), NICE, OUTDIR.
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
@@ -32,7 +29,9 @@ CXXFLAGS="-I$HB -I$HB/src -I$TREE -I$BUILD/Grid $("$GRID_CONFIG" --cxxflags)"
 LDFLAGS="$("$GRID_CONFIG" --ldflags) -L$BUILD/Grid"
 # -lcusolver: the multigrid headers (src/grid_mg/grid_mg_hierarchy.h, which every multigrid test
 # includes) reach the dense coarsest level, which inverts its big leaves with cuSOLVER's blocked
-# LU (Grid/algorithms/blas/BatchedInverse.h, inverseLU). grid-config --libs has no cuSOLVER.
+# LU (Grid/algorithms/blas/BatchedInverse.h, inverseLU). configure.ac puts -lcusolver in a CUDA
+# library's grid-config --libs; it is added here as well so that a library tree configured
+# without it links too (a repeated -l is harmless).
 LIBS="$("$GRID_CONFIG" --libs) -lcusolver"
 mkdir -p "$OUTDIR" "$INSTALL_BIN"
 
@@ -50,8 +49,7 @@ for t in $TESTS; do
   echo "=== $t  ($(date '+%H:%M:%S'))"
   nice -n "$NICE" $CXX $CXXFLAGS -MD -MF "$BIN.d" -o "$BIN" "$SRC" $LDFLAGS $LIBS
   LDD_OUT=$(ldd "$BIN" 2>&1)
-  if echo "$LDD_OUT" | grep -qi quda; then echo "ERROR: QUDA linked in $t" >&2; exit 1; fi
   if echo "$LDD_OUT" | grep -q 'not found'; then echo "ERROR: unresolved libraries in $t" >&2; echo "$LDD_OUT" | grep 'not found' >&2; exit 1; fi
   cp -p "$BIN" "$INSTALL_BIN/"
-  echo "OK: $BIN (no QUDA, 0 not found), installed to $INSTALL_BIN"
+  echo "OK: $BIN (0 not found), installed to $INSTALL_BIN"
 done

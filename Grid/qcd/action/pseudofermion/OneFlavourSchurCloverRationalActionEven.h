@@ -28,21 +28,24 @@
 //
 // NOT the identical action on its own: det(M_pc_oo) = det M / det M_ee
 // and det(M_pc_ee) = det M / det M_oo, and with a clover term det M_ee != det M_oo. Sampling
-// PhiEven ~ exp[-φ† (M_pc_ee†M_pc_ee)^(-1/2) φ] instead of PhiOdd therefore requires the
-// partner log-det monomial on the OTHER block: -ln|det M_oo| (QCDLogDetCompactCloverEOAction
-// with parity Odd). Paired with the even block instead, the product samples
+// PhiEven ~ exp[-phi^dag (M_pc_ee^dag M_pc_ee)^(-1/2) phi] instead of PhiOdd therefore
+// requires the partner log-det monomial on the OTHER block: -ln|det M_oo|
+// (QCDLogDetCompactCloverEOAction with parity Odd). Paired with the even block instead, the
+// product samples
 // |det M| det M_ee / det M_oo, a different theory. The caller must pair the two.
 //
 // Reason for an even-parity variant: QUDA's `computeCloverForceQuda`
 // hardcodes EVEN_EVEN_ASYMMETRIC matpc and expects the X_k solutions on
-// the EVEN sublattice. Using the even convention end-to-end lets that
-// force routine be used.
+// the EVEN sublattice; this class gives a force on that convention to
+// compare with.
 //
 // The action otherwise mirrors OneFlavourSchurCloverRationalAction line
-// for line, with PhiOdd→PhiEven, pickCheckerboard(Odd→Even), and the
-// odd-vs-even asymmetric pieces of the deriv chain swapped (MooDeriv ↔
+// for line, with PhiOdd -> PhiEven, pickCheckerboard(Odd -> Even), and the
+// odd-vs-even asymmetric pieces of the deriv chain swapped (MooDeriv <->
 // MeeDeriv at the diagonal-clover step; everything off-diagonal is
-// already parity-agnostic in SchurDifferentiableOperator).
+// already parity-agnostic in SchurDifferentiableOperator). As there, the default FermionOp is
+// the non-compact WilsonCloverFermion; paired with QCDLogDetCompactCloverEOAction it is
+// CompactWilsonCloverFermion, the only operator that action takes.
 
 #include <Grid/qcd/action/fermion/WilsonCloverFermion.h>
 // Every ImportGauge into FermOp goes through the exact-skip guard (HASEN_GRID_IMPORT_SKIP=1,
@@ -81,7 +84,7 @@ public:
   OneFlavourSchurCloverRationalActionEven(FermionOperator &Op, Params &p,
                                           const OneFlavourSchurRationalExtras &x =
                                               OneFlavourSchurRationalExtras())
-      : FermOp(Op), PhiEven(Op.FermionRedBlackGrid()), param(p), extras(x) {
+      : param(p), extras(x), FermOp(Op), PhiEven(Op.FermionRedBlackGrid()) {
     AlgRemez remez(param.lo, param.hi, param.precision);
     const int md_degree = extras.md_degree > 0 ? extras.md_degree : param.degree;
     const RealD md_tol = extras.md_tolerance > 0.0 ? extras.md_tolerance : param.tolerance;
@@ -177,8 +180,8 @@ public:
       Mpc.MpcDagDeriv(tmp, X, Y);
       dSdU = dSdU + ak * tmp;
 
-      // 2. Even-site clover force (M_ee derivative — was MooDeriv on the
-      //    odd-parity action; here our diagonal block is M_ee).
+      // 2. Even-site clover force: the derivative of the diagonal block M_ee, the block the
+      //    odd-parity action differentiates with MooDeriv at this step.
       FermOp.MeeDeriv(tmp, Y, X, DaggerNo);
       dSdU = dSdU + ak * tmp;
       FermOp.MeeDeriv(tmp, X, Y, DaggerYes);
@@ -189,11 +192,11 @@ public:
       //    MooeeInv, then call MooDeriv on those projected fields.
       FermionField W_o(fcbgrid), Z_o(fcbgrid), tmp1(fcbgrid);
 
-      FermOp.Meooe(X, tmp1);          // even → odd
-      FermOp.MooeeInv(tmp1, W_o);     // odd → odd
+      FermOp.Meooe(X, tmp1);          // even -> odd
+      FermOp.MooeeInv(tmp1, W_o);     // odd -> odd
 
-      FermOp.MeooeDag(Y, tmp1);       // even → odd
-      FermOp.MooeeInvDag(tmp1, Z_o);  // odd → odd
+      FermOp.MeooeDag(Y, tmp1);       // even -> odd
+      FermOp.MooeeInvDag(tmp1, Z_o);  // odd -> odd
 
       FermOp.MooDeriv(tmp, Z_o, W_o, DaggerNo);
       dSdU = dSdU + ak * tmp;

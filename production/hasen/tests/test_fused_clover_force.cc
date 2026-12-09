@@ -2,7 +2,8 @@
 //
 // Standalone check of hasen/fused_clover_force.h against the MooDeriv/MeeDeriv bodies it
 // replaces, before any HMC run. On the --cfg configuration, stout-smeared exactly as the driver
-// (and test_grid_mg_odd.cc) does, with the compact clover operator at --mass:
+// (production/hasen/gen_qcd_hasenbusch_tune_compact_schur.cc, "the driver" below) and
+// test_grid_mg_odd.cc do, with the compact clover operator at --mass:
 //   1. FUSED CHECK: N random pairs (X_k, Y_k) on Odd with random real coefficients a_k and N on
 //      Even with b_k. Reference = sum_k a_k MooDeriv(X_k, Y_k) + sum_k b_k MeeDeriv(X'_k, Y'_k)
 //      (2N body calls); fused = AccumulateMoo/AccumulateMee with the same pairs and
@@ -16,9 +17,10 @@
 // the check covers the separate factors of the temporal (XT, YT, ZT) and spatial planes.
 //
 // Usage (4 GPUs, one rank per GPU):
-//   test_fused_clover_force --grid 16.16.16.48 --mpi 1.1.2.2 [--cfg <lime>] [--mass -0.245]
+//   test_fused_clover_force --grid 16.16.16.48 --mpi 1.1.2.2 --cfg <lime> [--mass -0.245]
 //                           [--csw 1.24930970916466] [--csw-t <csw>] [--npairs 5]
 //                           [--stout-rho 0.125] [--stout-nsmear 1]
+// --cfg (a NERSC or LIME gauge configuration) is required.
 
 #include <Grid/Grid.h>
 #include <Grid/parallelIO/IldgIO.h>
@@ -70,9 +72,13 @@ int main(int argc, char **argv)
   Grid_init(&argc, &argv);
   bool pass = true;
   {
-    const std::string cfg = arg_string(
-        argc, argv, "--cfg",
-        "/global/cfs/cdirs/m4599/Users/vayyar/grid_qcd/data/cl3_16_48_b6p1_m0p2450_a_cfg_11100.lime");
+    const std::string cfg = arg_string(argc, argv, "--cfg", "");
+    if (cfg.empty()) {
+      std::cerr << "test_fused_clover_force: --cfg <gauge configuration, NERSC or LIME> is required"
+                << std::endl;
+      Grid_finalize();
+      return 2;
+    }
     const double mass = arg_double(argc, argv, "--mass", -0.245);
     const double csw = arg_double(argc, argv, "--csw", 1.24930970916466);
     const double csw_t = arg_double(argc, argv, "--csw-t", csw);
@@ -91,7 +97,7 @@ int main(int argc, char **argv)
       std::cout << "RUN cfg " << cfg << " mass " << mass << " csw " << csw << " csw_t " << csw_t << " npairs " << npairs
                 << " stout rho " << stout_rho << " nsmear " << stout_nsmear << std::endl;
 
-    // ---- gauge field: read, as the driver's IMPORT_CFG branch (test_grid_mg_odd.cc) ----
+    // ---- gauge field: read, as the driver's IMPORT_CFG branch ----
     LatticeGaugeField Umu(&Grid_);
     {
       FILE *fp = std::fopen(cfg.c_str(), "rb");

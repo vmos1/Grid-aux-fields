@@ -30,14 +30,14 @@ NAMESPACE_BEGIN(Grid);
 //
 // A reduction stages its per-site partials (inner products, norms) in one
 // device buffer and the block sums of the device tree in another.  Made per
-// call, as they were, each is a device allocation and free; in a multigrid
-// solve, where fields of several sizes are live (the levels), the allocation
-// cache misses, and they were cudaMalloc/cudaFree pairs, hundreds per solve,
-// each free a device-wide wait.  Every reduction is complete when it returns
+// call, each would be a device allocation and free; in a multigrid solve,
+// where fields of several sizes are live (the levels), the allocation cache
+// misses, and they become cudaMalloc/cudaFree pairs, hundreds per solve, each
+// free a device-wide wait.  Every reduction is complete when it returns
 // (device wait, then the device-to-host copy of its result), so consecutive
 // reductions can share the memory: one buffer per role, grown to the largest
-// request and kept.  It holds the largest per-call temporary there has been,
-// which every call used to allocate anyway: the peak is unchanged.  Roles:
+// request and kept.  It holds the largest per-call temporary so far, which a
+// per-call allocation would need anyway: the peak is unchanged.  Roles:
 // Sites (per-site partials), Sites2 (a second per-site array, as in
 // innerProductNorm) and Blocks (the block sums of the device tree).  Host
 // code, one reduction at a time, as Grid's reductions are.

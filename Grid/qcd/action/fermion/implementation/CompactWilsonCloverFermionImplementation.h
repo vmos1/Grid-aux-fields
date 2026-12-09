@@ -233,19 +233,22 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField& force, 
 // (odd-parity) fermion fields, not on the stored clover term, so the compact
 // Diagonal/Triangle layout plays no part. The factor on each plane is MDeriv's
 // (csw_t on the planes that contain the temporal direction, csw_r on the others).
+// Open (fixed) temporal boundaries are refused, as in MDeriv: there ImportGauge modifies the
+// boundary clover terms (ModifyBoundaries, coefficient cF) and the operator masks the
+// boundary, and CloverDerivCb differentiates neither.
 template<class Impl, class CloverHelpers>
 void CompactWilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField& mat, const FermionField& U, const FermionField& V, int dag) {
-  GRID_ASSERT(!fixedBoundaries); // TODO check for changes required for open bc
+  GRID_ASSERT(!fixedBoundaries); // open bc: see the note above
   GRID_ASSERT(U.Checkerboard() == Odd);
   GRID_ASSERT(V.Checkerboard() == Odd);
   Helpers::template CloverDerivCb<CloverHelpers>(*this, mat, this->Umu, U, V, csw_r, csw_t);
 }
 
 // Clover-diagonal force on the even sublattice: MooDeriv above for even-parity
-// inputs (as WilsonCloverFermion::MeeDeriv).
+// inputs (as WilsonCloverFermion::MeeDeriv); open boundaries are refused for the same reason.
 template<class Impl, class CloverHelpers>
 void CompactWilsonCloverFermion<Impl, CloverHelpers>::MeeDeriv(GaugeField& mat, const FermionField& U, const FermionField& V, int dag) {
-  GRID_ASSERT(!fixedBoundaries); // TODO check for changes required for open bc
+  GRID_ASSERT(!fixedBoundaries); // open bc: see the note at MooDeriv
   GRID_ASSERT(U.Checkerboard() == Even);
   GRID_ASSERT(V.Checkerboard() == Even);
   Helpers::template CloverDerivCb<CloverHelpers>(*this, mat, this->Umu, U, V, csw_r, csw_t);

@@ -1,46 +1,36 @@
-// mg_solvers.h  (the multigrid pieces upstream Grid does not provide)
+// mg_solvers.h  (multigrid helpers that Grid's library does not provide)
 //
 // What the multigrid (grid_mg_hierarchy.h + mg_upstream_hierarchy.h) takes from here:
 //   OpCounts, CountingLinearOperator  operator-application tallies, wrapped around the fine and
 //                                      level-1 operators of the solve chains (the per-solve log
-//                                      line's vcycle_applies);
+//                                      line's "vcycle_applies fine N coarse M": operator
+//                                      applications, not V-cycles);
 //   create_subspace_gcr                the level-1 near-null vectors: GCR inverse iteration from
-//                                      Gaussian noise into an Aggregation (Grid's
-//                                      Aggregation::CreateSubspaceGCR with the tolerance, round
-//                                      count and checkerboard exposed);
-//   FlexibleGCR                        its inner solver: Grid's
-//                                      PrecGeneralisedConjugateResidualNonHermitian without four
-//                                      algebraic no-ops (D1, D2, D4, D5 below), same iterates.
+//                                      Gaussian noise into an Aggregation (the procedure of
+//                                      Grid's Aggregation::CreateSubspaceGCR with the tolerance,
+//                                      round count, Krylov sizes and checkerboard exposed);
+//   FlexibleGCR                        its inner solver: the flexible GCR recursion of Grid's
+//                                      PrecGeneralisedConjugateResidualNonHermitian, with a
+//                                      persistent workspace and a zero-initial-guess shortcut.
 //
-// Line-number references (":149", ...) are to Grid's PrecGeneralisedConjugateResidualNonHermitian.h
-// and Aggregates.h at the version this code was written against.
+// ---- FlexibleGCR ----
+// The near-null vectors, and through them every coarse operator and every multigrid solve, are
+// computed with this class. Grid's PrecGeneralisedConjugateResidualNonHermitian runs the same
+// recursion; using it here instead needs a check that the vectors stay bit-identical. What this
+// class does beyond the recursion itself:
+//   zero guess  the caller may promise psi == 0 on entry (`zero_guess`); the first GCRnStep of a
+//               solve then takes r = src instead of applying the operator to a zero field. A
+//               restart carries a non-zero psi, so the shortcut applies to the first step only.
+//   workspace   r, z, Az and the mmax search directions p and q are allocated at the first call
+//               and reused while the grid and mmax stay the same. They are held by unique_ptr: a
+//               Lattice has no default constructor, and std::vector<Field>(n, grid) would build
+//               one temporary field and copy it n times.
+//   logging     the converged exit logs the recursion residual it already holds; no operator
+//               application and no reduction is made only to print a number.
 //
-// ---- FlexibleGCR: what is removed relative to Grid's PGCR, and why each is an ALGEBRAIC
-// IDENTITY rather than a tuning change ----
-//
-//   D1  :149  `Linop.Op(psi,Az)` forms the initial residual r = src - A.psi. An inner solver
-//             entered with psi identically Zero computes A.0 and subtracts nothing.
-//             ⛔ A restart carries a non-zero psi, so this may only be skipped on the FIRST
-//             GCRnStep of a solve -- see `zero_guess` and the k==0 gate below.
-//
-//   D2  :102-104  On the converged exit, operator() applies the operator AGAIN plus an axpy
-//             and a norm2, purely so the log line can print "true residual" beside the
-//             recurrence residual it already holds. Kept available behind `verify_residual`.
-//
-//   D4  :129-139  r, z, tmp, ttmp, Az plus q(mmax) and p(mmax) are constructed on entry and
-//             destroyed on exit of EVERY call (`tmp` and `ttmp` are never used), an allocation
-//             and a free per field per call. Also: Lattice(GridBase*) is not
-//             explicit (Lattice_base.h:264), so `std::vector<Field> q(mmax,grid)` selects the
-//             (count,value) overload and DEEP-COPIES mmax times. The persistent unique_ptr
-//             workspace below avoids both.
-//
-//   D5  :151, :217  `zAAz = norm2(Az)` -- the value is read at neither site (the one at :175
-//             IS used, for qq[0], and is kept). :158 evaluates norm2(r) INSIDE the log
-//             statement, so a global reduction is paid to print a number.
-//
-// WHAT IS NOT CHANGED: the flexible-orthogonalisation recursion is copied verbatim, including
-// its use of classical (not modified) Gram-Schmidt -- `b` is formed against the ORIGINAL Az,
-// not the partially-updated q[peri_kp]. Changing that would change the iterates.
+// The flexible-orthogonalisation recursion uses classical (not modified) Gram-Schmidt: `b` is
+// formed against the ORIGINAL Az, not the partially-updated q[peri_kp]. Changing that would change
+// the iterates.
 
 #pragma once
 
@@ -51,7 +41,7 @@
 #include <string>
 #include <vector>
 
-namespace ProbeMG {
+namespace GridMG {
 
 using namespace Grid;
 
@@ -63,11 +53,6 @@ using namespace Grid;
 struct OpCounts {
   long long fine = 0;
   long long coarse = 0;
-  void reset()
-  {
-    fine = 0;
-    coarse = 0;
-  }
 };
 
 // Forwarding decorator that tallies Op/AdjOp/HermOp on whatever it wraps.
@@ -117,11 +102,11 @@ public:
 };
 
 // ---------------------------------------------------------------------------
-// FlexibleGCR -- PrecGeneralisedConjugateResidualNonHermitian without D1/D2/D4/D5
+// FlexibleGCR -- flexible (variable-preconditioner) GCR
 // ---------------------------------------------------------------------------
 //
-// Same Krylov method (VPGCR, Abe and Zhang 2005), same recursion, same iterates. Drop-in for
-// Grid's class: same constructor signature, same `steps` and `Level()`.
+// VPGCR (Abe and Zhang 2005), the recursion of Grid's PrecGeneralisedConjugateResidualNonHermitian
+// (file header). Its constructor takes the arguments of Grid's class.
 template <class Field>
 class FlexibleGCR : public LinearFunction<Field> {
 public:
@@ -135,16 +120,12 @@ public:
   int level = 1;
   int verbose = 1;
 
-  // Set by the caller when it guarantees psi == 0 on entry (D1). Applied only to the FIRST
+  // Set by the caller when it guarantees psi == 0 on entry. Applied only to the FIRST
   // GCRnStep of a solve; a restart carries a non-zero iterate.
   bool zero_guess = false;
-  // D2's report block: an extra operator application per converged solve, for a log line.
-  bool verify_residual = false;
 
   LinearFunction<Field> &Preconditioner;
   LinearOperatorBase<Field> &Linop;
-
-  void Level(int lv) { level = lv; }
 
   FlexibleGCR(RealD tol, Integer maxit, LinearOperatorBase<Field> &linop,
               LinearFunction<Field> &prec, int mmax_, int nstep_)
@@ -154,7 +135,7 @@ public:
   }
 
 private:
-  // Persistent workspace (D4). unique_ptr rather than std::vector<Field> for two reasons: a
+  // Persistent workspace. unique_ptr rather than std::vector<Field> for two reasons: a
   // Lattice has no default constructor, and vector<Field>(n, grid) would deep-copy.
   std::unique_ptr<Field> r_, z_, Az_;
   std::vector<std::unique_ptr<Field>> q_, p_;
@@ -195,8 +176,9 @@ public:
     steps = 0;
     for (Integer k = 0; k < MaxIterations; k++) {
 
-      // D1 is legal only where psi is genuinely zero: the caller's guarantee, and only on the
-      // FIRST inner call. A restart carries a non-zero iterate and must form the residual.
+      // The zero-guess shortcut is legal only where psi is genuinely zero: the caller's
+      // guarantee, and only on the FIRST inner call. A restart carries a non-zero iterate and
+      // must form the residual.
       const bool guess_is_zero = zero_guess && (k == 0);
 
       const RealD cp = GCRnStep(src, psi, rsq, guess_is_zero);
@@ -212,14 +194,6 @@ public:
         std::ostringstream os;
         os << "PGCR: Converged on iteration " << steps << " computed residual "
            << std::sqrt(cp / ssq);
-        if (verify_residual) {
-          // D2: an extra operator application, an axpy and a norm2, for the log line only.
-          Field r(src.Grid());
-          r.Checkerboard() = src.Checkerboard();
-          Linop.Op(psi, r);
-          axpy(r, -1.0, src, r);
-          os << " true residual " << std::sqrt(norm2(r) / ssq);
-        }
         os << " target " << Tolerance;
         log(os.str());
         return;
@@ -246,7 +220,7 @@ public:
 
     //////////////////////////////////////////////////////////////////////////
     // r0 = src - A psi.  With a guaranteed-zero psi this is r0 = src, and the
-    // operator application is skipped entirely (D1).
+    // operator application is skipped entirely.
     //////////////////////////////////////////////////////////////////////////
     if (guess_is_zero) {
       r = src;
@@ -323,61 +297,44 @@ public:
 // Null-space generation with a configurable tolerance
 // ---------------------------------------------------------------------------
 //
-// Grid's Aggregation::CreateSubspaceGCR (Aggregates.h:128-176) hardcodes its solve at
+// The procedure of Grid's Aggregation::CreateSubspaceGCR: per basis vector, Gaussian noise,
+// normalised, then `rounds` rounds of inverse iteration, each a GCR solve A x = v of the current
+// vector v from a zero guess, x normalised to the next v. Here the solve's tolerance, iteration
+// cap, restart length (mmax, nstep) and round count are the caller's, and the noise carries the
+// Aggregation's checkerboard. A loose setup tolerance gives a cheaper setup but a weaker
+// preconditioner (more outer iterations per solve). Unlike Grid's version, this one applies the
+// operator only inside the solves (Grid's also prints <n|Op|n> diagnostics before, between and
+// after the rounds), and it does not orthonormalise the basis at the end: the coarsening
+// block-orthonormalises it.
 //
-//     PrecGeneralisedConjugateResidualNonHermitian GCR(0.001, 30, DiracOp, trivial, 10, 10)
-//
-// with three rounds of inverse iteration per basis vector. A loose setup tolerance gives a
-// cheaper setup but a weaker preconditioner (more outer iterations per solve).
-//
-// This reproduces Grid's procedure with the tolerance and round count exposed. Defaults
-// reproduce Grid exactly.
-//
-// ⚠️ Grid's version applies the operator twice per basis vector purely to PRINT
-// <n|Op|n> and <f|Op|f> diagnostics -- 2*nbasis extra fine applications in setup. Those are
-// skipped when `quiet`, which is why fast-mode setup is faster for a reason that has nothing
-// to do with null-space quality; do not read that as a preconditioner change.
-//
-// `relax` selects Grid's OWN alternative branch, Aggregates.h:160-166
-// (the `#else` of the `#if 1`): the noise is the INITIAL GUESS and the right-hand side is ZERO,
+// Inverse iteration solves against the noise. Grid's Aggregation::CreateSubspaceGCR carries the
+// alternative in its `#else` branch: the noise as the initial guess and a zero right-hand side,
 // so the GCR relaxes A x = 0 from the noise, damping the high modes it can resolve and leaving
 // the near-null ones (QUDA's null-vector setup does the same with CG on M†M rather than GCR on
-// M). ⚠️ FlexibleGCR's zero_guess shortcut is WRONG here (the guess
-// is not zero), so the relax path always uses the stock PGCR, whose D1 residual computation is
-// then the necessary one. Typically one round.
+// M). Only inverse iteration is implemented here.
 //
-// `from_subspace` starts each vector from what is already in
-// Agg.subspace[b] (normalised) instead of fresh Gaussian noise, so a caller's pre-filter (e.g. a
-// Chebyshev filter) can hand GCR a start that is already rich in the low modes.
-// Grid's own two-stage generator (Aggregates.h:447, CreateSubspaceChebyshevNew) chains two
-// Chebyshev filters of order 600 and 2500 instead.
+// `from_subspace` starts each vector from what is already in Agg.subspace[b] (normalised)
+// instead of fresh Gaussian noise: the warm start of GridMGHierarchy::Refresh, whose previous
+// near-null vectors are already rich in the low modes. No noise is drawn then.
+// `gcr_verbose` is the per-step log of the null-vector GCR: 1 prints every step; the HMC
+// hierarchy passes 0 unless GRID_MG_VERBOSE >= 3, so a build does not print thousands of lines.
 template <class Aggregates>
 void create_subspace_gcr(GridParallelRNG &RNG,
                          LinearOperatorBase<typename Aggregates::FineField> &DiracOp,
                          Aggregates &Agg, int nn, RealD tol, int rounds, int mmax, int nstep,
-                         Integer maxiter, bool use_fast_gcr, bool quiet, bool relax = false,
-                         bool from_subspace = false, int gcr_verbose = 1)
+                         Integer maxiter, bool from_subspace, int gcr_verbose)
 {
   typedef typename Aggregates::FineField FineField;
   GridBase *FineGrid = Agg.FineGrid;
 
   TrivialPrecon<FineField> simple_fine;
-  PrecGeneralisedConjugateResidualNonHermitian<FineField> gcr_stock(tol, maxiter, DiracOp,
-                                                                    simple_fine, mmax, nstep);
-  FlexibleGCR<FineField> gcr_fast(tol, maxiter, DiracOp, simple_fine, mmax, nstep);
-  gcr_fast.zero_guess = true; // `guess` is zeroed before every solve below
-  gcr_fast.verify_residual = false;
-  // Per-step log of the null-vector GCR. Default 1 prints every step; the HMC hierarchy passes 0
-  // so a rebuild does not print thousands of step lines.
-  gcr_fast.verbose = gcr_verbose;
-  LinearFunction<FineField> &GCR =
-      (use_fast_gcr && !relax) ? static_cast<LinearFunction<FineField> &>(gcr_fast)
-                               : static_cast<LinearFunction<FineField> &>(gcr_stock);
+  FlexibleGCR<FineField> GCR(tol, maxiter, DiracOp, simple_fine, mmax, nstep);
+  GCR.zero_guess = true; // `guess` is zeroed before every solve below
+  GCR.verbose = gcr_verbose;
 
   FineField noise(FineGrid);
   FineField src(FineGrid);
   FineField guess(FineGrid);
-  FineField Mn(FineGrid);
   // Honour the Aggregation's checkerboard. A red-black field is constructed Even
   // (Lattice_base.h), so on an Odd aggregation the noise would otherwise be Even
   // (GridParallelRNG::fill picks the field's own checkerboard) and, the Schur operators
@@ -387,7 +344,6 @@ void create_subspace_gcr(GridParallelRNG &RNG,
   noise.Checkerboard() = Agg.Checkerboard();
   src.Checkerboard() = Agg.Checkerboard();
   guess.Checkerboard() = Agg.Checkerboard();
-  Mn.Checkerboard() = Agg.Checkerboard();
 
   for (int b = 0; b < nn; b++) {
 
@@ -399,37 +355,19 @@ void create_subspace_gcr(GridParallelRNG &RNG,
     }
     noise = noise * RealD(std::pow(norm2(noise), -0.5));
 
-    if (!quiet) {
-      DiracOp.Op(noise, Mn);
-      std::cout << GridLogMessage << "noise   [" << b << "] <n|Op|n> " << innerProduct(noise, Mn)
-                << std::endl;
-    }
-
     // Inverse iteration: each round solves against the previous iterate, pulling the vector
     // towards the low modes the coarse space has to represent.
     for (int i = 0; i < rounds; i++) {
-      if (relax) {
-        src = Zero();
-        src.Checkerboard() = noise.Checkerboard();
-        guess = noise;
-      } else {
-        src = noise;
-        guess = Zero();
-      }
+      src = noise;
+      guess = Zero();
       GCR(src, guess);
       Agg.subspace[b] = guess;
       noise = Agg.subspace[b];
       noise = noise * RealD(std::pow(norm2(noise), -0.5));
     }
 
-    if (!quiet) {
-      DiracOp.Op(noise, Mn);
-      std::cout << GridLogMessage << "filtered[" << b << "] <f|Op|f> " << innerProduct(noise, Mn)
-                << " <f|OpDagOp|f>" << norm2(Mn) << std::endl;
-    }
-
     Agg.subspace[b] = noise;
   }
 }
 
-} // namespace ProbeMG
+} // namespace GridMG

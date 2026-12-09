@@ -26,10 +26,13 @@
 #pragma once
 // One-flavour Schur-complement RHMC for Wilson-Clover.
 //
-// det(M†M)^{1/2} = det(Mee†Mee)^{1/2} × det(Mpc†Mpc)^{1/2}
+// det(M^dag M)^{1/2} = det(Mee^dag Mee)^{1/2} x det(Mpc^dag Mpc)^{1/2}
 //
-// This action handles: det(Mpc†Mpc)^{1/2} via rational approximation.
-// Paired with QCDLogDetCompactCloverEOAction (nf=1) for the even-even block.
+// This action handles: det(Mpc^dag Mpc)^{1/2} via rational approximation.
+// Paired with QCDLogDetCompactCloverEOAction (nf=1) for the even-even block. Both factors must
+// come from the same operator, and that action takes only CompactWilsonCloverFermion, so such a
+// pairing instantiates FermionOp = CompactWilsonCloverFermion (the default below is the
+// non-compact WilsonCloverFermion).
 //
 // Unlike OneFlavourEvenOddRationalPseudoFermionAction, this does NOT assume ConstEE.
 // The force includes clover corrections (MooDeriv, MeeDeriv chain rule).
@@ -45,9 +48,7 @@ NAMESPACE_BEGIN(Grid);
 // Separate force (MD) approximation and run-time bounds check. A default-constructed value gives
 // the behaviour without them: x^(-1/2) at param.degree and param.tolerance, no check. The
 // OneFlavourRationalParams fields mdtolerance, BoundsCheckFreq and BoundsCheckTol are not read;
-// these replace them. Also used by OneFlavourSchurCloverRationalActionEven.h. A caller can test
-// the macro to build against versions of this header without the extras.
-#define HASEN_STRANGE_RATIONAL_EXTRAS 1
+// these replace them. Also used by OneFlavourSchurCloverRationalActionEven.h.
 struct OneFlavourSchurRationalExtras {
   int   md_degree = 0;              // degree of the force approximation x^(-1/2); <= 0: param.degree
   RealD md_tolerance = 0.0;         // tolerance of the force multishift; <= 0: param.tolerance
@@ -129,15 +130,15 @@ bool OneFlavourSchurRationalBoundsCheck(LinearOperatorBase<Field> &Q, const Fiel
      << " status=" << (pass ? "PASS" : "FAIL");
   std::cout << GridLogMessage << os.str() << std::endl;
   if (!pass) {
-    std::cout << GridLogMessage << "[StrangeBoundsCheck] WARNING: the strange rational approximation"
+    std::cout << GridLogMessage << "[StrangeBoundsCheck] WARNING: the rational approximation"
               << " on [" << param.lo << ", " << param.hi << "] does not cover the spectrum of"
               << " Q = Mpc^dag Mpc (lambda_max >= hi, or |1 - Q r(Q)^p| >= lim: an eigenvalue below"
               << " lo or above hi). S, heatbath and force are wrong on those modes and the force is"
-              << " not -dS/dU there. Lower RAT_LO / raise RAT_HI." << std::endl;
+              << " not -dS/dU there. Lower lo / raise hi." << std::endl;
     if (x.bounds_check_abort) {
-      std::cout << GridLogMessage << "[StrangeBoundsCheck] RAT_BOUNDS_CHECK_ABORT=1: aborting."
+      std::cout << GridLogMessage << "[StrangeBoundsCheck] bounds_check_abort is set: aborting."
                 << std::endl;
-      GRID_ASSERT(pass && "strange rational bounds check failed (RAT_BOUNDS_CHECK_ABORT=1)");
+      GRID_ASSERT(pass && "rational bounds check failed (bounds_check_abort is set)");
     }
   }
   return pass;
@@ -170,7 +171,7 @@ public:
   OneFlavourSchurCloverRationalAction(FermionOperator &Op, Params &p,
                                       const OneFlavourSchurRationalExtras &x =
                                           OneFlavourSchurRationalExtras())
-      : FermOp(Op), PhiOdd(Op.FermionRedBlackGrid()), param(p), extras(x) {
+      : param(p), extras(x), FermOp(Op), PhiOdd(Op.FermionRedBlackGrid()) {
     AlgRemez remez(param.lo, param.hi, param.precision);
     const int md_degree = extras.md_degree > 0 ? extras.md_degree : param.degree;
     const RealD md_tol = extras.md_tolerance > 0.0 ? extras.md_tolerance : param.tolerance;

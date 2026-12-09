@@ -135,13 +135,14 @@ public:
 // NIC registers it for off-node peers.  Freed while a peer still holds it,
 // its memory is not returned to the device until the library drops the
 // handle, which a buffer never used again is only by eviction.  Made per
-// inverse, as these buffers were, every dense coarsest-level setup thus left
-// its transfer buffers behind: an HMC multigrid that rebuilds it at every
-// gauge update lost device memory at every rebuild, outside Grid's
-// MemoryManager (whose counts do not move), until cudaMalloc fails.  Kept, the same two allocations serve every inverse of the process
-// after its first: the addresses MPI sees never change (the reason
-// BlockCyclicSumma already kept its ring buffers across Multiply calls, and
-// PaddedCell keeps its exchange buffers).
+// inverse, these buffers would leave every dense coarsest-level setup's
+// transfer buffers behind: an HMC multigrid that rebuilds it at every gauge
+// update would lose device memory at every rebuild, outside Grid's
+// MemoryManager (whose counts do not move), until cudaMalloc fails.  Kept,
+// the same two allocations serve every inverse of the process after its
+// first: the addresses MPI sees never change (the reason BlockCyclicSumma
+// keeps its ring buffers across Multiply calls, and PaddedCell keeps its
+// exchange buffers).
 //
 // The users never hold them at the same time: the redistributions run before
 // and after BlockCyclicSchurInverse::Invert, a SUMMA ring buffer is packed
@@ -175,20 +176,20 @@ class BlockCyclicSumma
 public:
   GridBLAS BLAS;
 
+  // Ring buffers: every Multiply packs its panels into the process's pair of
+  // BlockCyclicCommsBuffers (A ring: 0, B ring: 1), grown when needed and
+  // never freed, so the device addresses handed to MPI never change.  Fresh
+  // per-call buffers would rotate through the caching allocator's blocks, and
+  // a GPU-direct RDMA registration cache keyed on address would then
+  // re-register per message (measured: 1.26 GB/s/rank on 13 MB ring messages
+  // with GRID_ALLOC_NCACHE_LARGE=64); a pair of members of this object would
+  // be new memory to MPI at every inverse.
+
   // Per-rank telemetry (boss-rank seconds when printed; no reductions here).
   // Every Multiply is: buffer alloc, pack panels, ring A along the process
   // row, ring B along the process column, then the local GEMMs.  The rings
   // are synchronous SendToRecvFrom, so tRing is time the GPU is idle unless
   // a future version overlaps them with the GEMMs.
-  // PERSISTENT ring buffers: allocated once (grow-only) and reused by every
-  // Multiply, so the device addresses handed to MPI never change.  Fresh
-  // per-call buffers rotated through the caching allocator's blocks, and a
-  // GPU-direct RDMA registration cache keyed on address then re-registers
-  // per message: measured 1.26 GB/s/rank on 13 MB ring messages (production,
-  // GRID_ALLOC_NCACHE_LARGE=64) against 62 s total for the same inverse when
-  // hipMalloc returned a stable address.  They are the process's pair of
-  // BlockCyclicCommsBuffers (A ring: 0, B ring: 1), so they also outlive this
-  // object: a member pair was new memory to MPI at every inverse.
   double   tAlloc=0, tPack=0, tRingA=0, tRingB=0, tGemm=0;
   uint64_t bytesRing=0, nRingMsg=0, nMultiply=0, nGemm=0;
   // Per-message-size histogram (bucket = floor(log2 bytes)): count, bytes,

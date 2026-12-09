@@ -571,7 +571,7 @@ public:
     GRID_ASSERT(j==unpadded_sites);
   }
   // sync=0: the copy is left in flight on the compute stream (M, where only
-  // device work on that stream follows); the default waits for it, as before.
+  // device work on that stream follows); the default, sync=1, waits for it.
   template<class vobj> void GridtoBLAS(const Lattice<vobj> &from,deviceVector<typename vobj::scalar_object> &to,int sync=1)
   {
   typedef typename vobj::scalar_object sobj;
@@ -820,7 +820,8 @@ public:
   // temporary and `= Zero()` assigns, and both are generic Lattice kernels
   // that hold whole nbasis x nbasis site matrices per thread when the coarse
   // space is unvectorised -- a 36 KB stack frame at nbasis 48, which CUDA
-  // then reserves for every thread of the GPU for the rest of the run.  Zero is all-bits-zero for complex scalars.
+  // then reserves for every thread of the GPU for the rest of the run.  Zero
+  // is all-bits-zero for complex scalars.
   ///////////////////////////////////////////////////////////////////////////
   void ZeroedCoarseMatrices(std::vector<CoarseMatrix> &A,int n,GridBase *CoarseGrid)
   {
@@ -1187,7 +1188,7 @@ public:
     // the compute stream, the GEMMs included (GridBLAS runs there), each
     // reading what the previous one wrote: none waits for the device.  The
     // last copy (BLAStoGrid) waits, so `out` is complete on return, as after
-    // any Grid kernel.  Was: about 13 host waits for the device per apply.
+    // any Grid kernel.
     t_GtoB=-usecond();
     { GRID_TRACE("CoarseGridToBLAS");
       GridtoBLAS(pin,BLAS_B,0);
@@ -1275,8 +1276,8 @@ public:
 			 BLAS_CPr);
       }
     }
-    // Was synchronise(), a device-wide wait after every coarse apply: the
-    // kernels that read C below run on the GEMM's stream.
+    // Stream order, not a device-wide synchronise(): the kernels that read C
+    // below run on the GEMM's stream.
     BLAS.streamOrdered();
     }
     t_mult+=usecond();

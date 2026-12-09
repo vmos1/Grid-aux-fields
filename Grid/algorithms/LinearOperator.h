@@ -417,7 +417,7 @@ template<class Matrix,class Field>
     SchurDiagMooeeOperator (Matrix &Mat): _Mat(Mat){};
  protected:
     // The temporary of Mpc and MpcDag, kept between calls: made per call it
-    // was a device allocation and free on every application, which in a
+    // would be a device allocation and free on every application, which in a
     // multigrid (thousands of applications per solve, fields of several sizes
     // live) misses the allocation cache.  Made on first use, re-made if the
     // grid changes; written before it is read on every call.  A copy of the

@@ -27,19 +27,19 @@
 // padded_stout.h  (stout smearing and its chain-rule pullback without Cshift)
 //
 // PaddedSmearedConfiguration<Gimpl>: Grid's SmearedConfiguration (Grid/qcd/smearing/
-// GaugeConfiguration.h, upstream) with the stout smearing (fill_smearedSet ->
-// Smear_Stout::smear) and the chain-rule pullback (smeared_force -> AnalyticSmearedForce)
-// rebuilt without Cshift. A caller makes one of these instead of the stock object unless
-// HASEN_GRID_PADDED_SMEAR=0 (read once, default_on_switch.h: unset, empty or 1 = this class, the
-// default; 0 = the stock SmearedConfiguration and nothing here runs; any other
-// value exits with an error).
+// GaugeConfiguration.h) with the stout smearing (fill_smearedSet -> Smear_Stout::smear) and
+// the chain-rule pullback (smeared_force -> AnalyticSmearedForce) rebuilt without Cshift. A
+// caller makes one of these instead of the stock object unless HASEN_GRID_PADDED_SMEAR=0
+// (read once, default_on_switch.h: unset, empty or 1 = this class, the default; 0 = the stock
+// SmearedConfiguration and nothing here runs; any other value stops the run with an error
+// message and a GRID_ASSERT).
 //
 // What changes, per smearing and per pullback:
 //   * The APE staple sum C (Smear_APE::smear, 12 WilsonLoops::Staple calls with 4 PeekIndex
 //     and 6 Cshifts each) and the APE derivative (Smear_APE::derivative, 12 StapleUpper calls,
 //     5 Cshifts and 3 AddLink each) run as one PaddedCell exchange of the links (and one of
 //     iLambda) plus one site-local kernel per direction mu on the padded grid, through a
-//     21-point GeneralLocalStencil (0, +-d, +mu-nu): the pattern of upstream's
+//     21-point GeneralLocalStencil (0, +-d, +mu-nu): the pattern of Grid's
 //     WilsonLoops::StaplePaddedAll / HISQSmearing.h and of clover_cmunu.h's stage 2. The
 //     exchange is ExchangePeriodic (face exchange, no Cshift, so no MPI_Barrier per shift).
 //   * Every PeekIndex / PokeIndex of these routines is a coalesced copy (padded_helpers.h).
@@ -50,12 +50,15 @@
 // code, statement by statement, on the same Lattices; the log lines ("Smearing in", " Gauge
 // Configuration: Smeared Force chain rule took") are the stock ones.
 //
-// Numerics: BIT-IDENTICAL to the stock chain (aim; checked by a unit test). The
-// two kernels evaluate the stock statements in the stock association and accumulation order
-// (Staple: staple = 0 + A; += B; Cup += staple*rho; C = adj(Cup). Derivative: SigmaK_mu +=
-// T1; += T2; += T3; += lower(x-nu), per nu ascending, each term with the stock product order),
-// with HasenOpaque at each of the stock's kernel boundaries (each Cshift input, each
-// materialised adj(), each Lattice assignment), as clover_cmunu.h did to reach max |diff| = 0.
+// Numerics: designed to be BIT-IDENTICAL to the stock chain on CUDA (HasenOpaque is a PTX
+// barrier there and compiles to nothing elsewhere; see padded_helpers.h);
+// production/hasen/tests/test_cmunu_stencil.cc compares the two (its STOUT lines). The two
+// kernels evaluate the stock statements in the stock association and accumulation order
+// (Staple: staple = 0 + A; += B; Cup += staple*rho; C = adj(Cup). Derivative: SigmaK_mu += T1;
+// += T2; += T3; += lower(x-nu), per nu ascending, each term with the stock product order), with
+// HasenOpaque at each of the stock's kernel boundaries (each Cshift input, each materialised
+// adj(), each Lattice assignment), the technique clover_cmunu.h uses to match its chain bit
+// for bit.
 //
 // Applicability (else the stock code runs, with a one-line notice): the stout smearing must
 // be Smear_Stout's default construction (APE base, rho constant off the diagonal, no
@@ -311,7 +314,8 @@ class PaddedSmearedConfiguration : public SmearedConfiguration<Gimpl> {
  protected:
   PaddedStoutKernels<Gimpl> &K(GridBase *grid) const { return PaddedStoutKernels<Gimpl>::Instance(grid); }
 
-  // Smear_APE::smear(C, U), padded.  Upad may be given (the caller keeps it for the derivative).
+  // Smear_APE::smear(C, U), padded: Upad is U padded by the caller (the pullback keeps its Upad
+  // for the derivative as well).
   void ApeSmear(GaugeField &C, const GaugeField &Upad) const
   {
     auto &k = K(C.Grid());
