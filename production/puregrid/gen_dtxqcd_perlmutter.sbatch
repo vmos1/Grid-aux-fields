@@ -25,14 +25,14 @@
 #               RUN_DIR and a larger TRAJ resumes from the latest checkpoint (every N_SKIP)
 #   NO_METROP   1 = accept the first trajectory without the Metropolis test (default 1, as
 #               in the check run); 0 for production
-#   BIN         the binary (default ../installs/grid-aux-fields-gpu/bin/gen_dtxqcd_cfgs,
+#   BIN         the binary (default ../installs/grid-optim-clover-gpu/bin/gen_dtxqcd_cfgs,
 #               where workflow/build_gens_fork.sh installs it)
 # Raise --time for more trajectories: ~195 s each at 16^3x48 plus ~1 min of start-up.
 set -u
 REPO=${REPO:-$SLURM_SUBMIT_DIR}
 # Modules and runtime library paths (cray-mpich 9.0.1, CUDA 12.9, MPFR, HDF5).
 source "$REPO/machines/perlmutter.sh"
-BIN=${BIN:-$REPO/../installs/grid-aux-fields-gpu/bin/gen_dtxqcd_cfgs}
+BIN=${BIN:-$REPO/../installs/grid-optim-clover-gpu/bin/gen_dtxqcd_cfgs}
 RUN_DIR=${RUN_DIR:-$SLURM_SUBMIT_DIR/runs/gen_dtxqcd_$SLURM_JOB_ID}
 mkdir -p "$RUN_DIR"
 

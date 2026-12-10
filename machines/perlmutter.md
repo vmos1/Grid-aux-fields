@@ -51,17 +51,19 @@ Updated on 2026-10-28 11:27 CDT · perlmutter
 
 ## Filesystems and paths
 
-Updated on 2026-10-29 10:23 CDT · perlmutter
+Updated on 2026-12-10 11:45 CST · perlmutter
 
 The workspace follows the project template's folder layout (2026-10-29); every path
-below is computed by `workflow/paths.sh` from where this repo sits.
+below is computed by `workflow/paths.sh` from where this repo sits. A worktree outside the
+workspace (e.g. on `$PSCRATCH`) needs `WS` exported to the workspace root, or the paths land
+beside the worktree.
 
 | what | where |
 |---|---|
 | workspace root (CFS, not a repo) | `/global/cfs/cdirs/m4599/Users/vayyar/grid_txqcd` |
-| code repo, this fork | `Grid-aux-fields/` in the root (CFS) |
+| code repo, this fork | `Grid-optim-clover/` in the root (CFS; named Grid-aux-fields until 2026-12-10) |
 | regenerable builds | `builds/` → `$PSCRATCH/grid_txqcd/builds`: `grid/build-gpu/` (Grid configure + library + his tests, and `production/` for every program binary), `eigen-3.4.0/`, `downloads/` |
-| durable installs | `installs/grid-aux-fields-gpu/` (CFS): Grid install prefix; `bin/` holds the executables jobs run |
+| durable installs | `installs/grid-optim-clover-gpu/` (CFS): Grid install prefix (`INSTALL_PREFIX` default); `bin/` holds the executables jobs run. Builds of `v4-txqcd` and earlier installed to `installs/grid-aux-fields-gpu/` |
 | run output, reference results, logs | `runs/`, `reference/`, `logs/`, `slurm_logs/` in the root, never inside a git tree |
 | layout exception | `$PSCRATCH/grid_txqcd/ref-dtxqcd-v2`: the collaborator's branch as committed plus 7 local fixes, in-tree build `build-gpu/`, frozen, uses `$PSCRATCH/grid_txqcd/eigen-3.4.0` and `ref-install` |
 | checkpoints | `$PSCRATCH/grid_txqcd/ckpt` (48³, 7 GB each) |

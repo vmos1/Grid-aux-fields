@@ -30,7 +30,9 @@ FORK_BIN=${FORK_BIN:-$INSTALL_BIN/gen_qcd_hasenbusch_tune_compact_schur_fork}
 REF_BIN=${REF_BIN:-}
 REF_A1=${REF_A1:-}
 COMPARE=$HB/tools/compare_smoke_logs.py
-CFG=$WS/data/cl3_16_48_b6p1_m0p2450_a_cfg_11100.lime
+# CFG_16 overrides the 16^3 configuration (for a workspace without data/); the smoke reads it too.
+CFG=${CFG_16:-$WS/data/cl3_16_48_b6p1_m0p2450_a_cfg_11100.lime}
+export CFG_16=$CFG
 SMOKE=$HB/perlmutter/smoke16_puregrid.sh
 MGRUN=$HB/perlmutter/run_test_grid_mg.sh
 export ENV_SCRIPT=$MACHINE_ENV
@@ -50,7 +52,7 @@ case $PHASE in
   mg|all) [ -n "$REF_BIN" ] || die "REF_BIN is not set: give the reference driver binary of phase mg"
           [ -x "$REF_BIN" ] || die "reference binary missing or not executable: $REF_BIN" ;;
 esac
-[ -f "$CFG" ] || die "16^3 configuration missing: $CFG (set WS to the workspace)"
+[ -f "$CFG" ] || die "16^3 configuration missing: $CFG (set WS to the workspace, or CFG_16)"
 
 # Bit-identity on the physics lines, then the tolerance comparator.
 KEYRE='Total H before trajectory|Total H after trajectory|Plaquette: \[|Force average|Metropolis_test'

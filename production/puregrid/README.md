@@ -38,8 +38,8 @@ empty directory:
 
 ```bash
 mkdir dtxqcd && cd dtxqcd
-git clone https://github.com/vmos1/Grid-aux-fields.git
-cd Grid-aux-fields
+git clone https://github.com/vmos1/Grid-optim-clover.git
+cd Grid-optim-clover
 git checkout v4-txqcd
 export CLIME_ROOT=<your c-lime install>   # needed to read .lime configurations
 bash workflow/build_grid_fork.sh prepare  # login node: Eigen, bootstrap
@@ -49,7 +49,7 @@ salloc --nodes=1 --constraint=gpu --gpus-per-node=4 --qos=interactive --time=02:
 srun -N 1 -n 1 --cpus-per-task=128 bash workflow/build_grid_fork.sh build
 srun -N 1 -n 1 --cpus-per-task=128 bash workflow/build_grid_fork.sh install
 exit
-bash workflow/build_gens_fork.sh gen_dtxqcd_cfgs   # login node is fine; installs to ../installs/grid-aux-fields-gpu/bin
+bash workflow/build_gens_fork.sh gen_dtxqcd_cfgs   # login node is fine; installs to INSTALL_BIN of workflow/paths.sh
 ```
 
 The environment (modules, CUDA 12.9, cray-mpich 9.0.1, HDF5, MPFR) comes from
