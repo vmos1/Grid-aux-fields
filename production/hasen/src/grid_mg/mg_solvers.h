@@ -1,10 +1,10 @@
 // mg_solvers.h  (multigrid helpers that Grid's library does not provide)
 //
-// What the multigrid (grid_mg_hierarchy.h + mg_upstream_hierarchy.h) takes from here:
+// What the multigrid (grid_mg_hierarchy.h + grid_mg_levels.h) takes from here:
 //   OpCounts, CountingLinearOperator  operator-application tallies, wrapped around the fine and
 //                                      level-1 operators of the solve chains (the per-solve log
-//                                      line's "vcycle_applies fine N coarse M": operator
-//                                      applications, not V-cycles);
+//                                      line's "op_applies fine N coarse M": operator
+//                                      applications);
 //   create_subspace_gcr                the level-1 near-null vectors: GCR inverse iteration from
 //                                      Gaussian noise into an Aggregation (the procedure of
 //                                      Grid's Aggregation::CreateSubspaceGCR with the tolerance,

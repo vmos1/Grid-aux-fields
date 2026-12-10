@@ -72,7 +72,7 @@ struct OneFlavourSchurRationalExtras {
 // them far above it (Bounds.h's threshold is tolerance*100). PASS = lambda_max < hi,
 // err_action < lim_action = tol + 4 delta_action and err_md < lim_md = tol + 2 delta_md (so a
 // deliberately low md_degree does not fire on its own Remez error). One parseable
-// "[StrangeBoundsCheck]" line per check; on FAIL a WARNING line, then
+// "[RationalBoundsCheck]" line per check; on FAIL a WARNING line, then
 // GRID_ASSERT if abort is set.
 template <class Field>
 bool OneFlavourSchurRationalBoundsCheck(LinearOperatorBase<Field> &Q, const Field &eta,
@@ -121,7 +121,7 @@ bool OneFlavourSchurRationalBoundsCheck(LinearOperatorBase<Field> &Q, const Fiel
   const RealD lim_md = x.bounds_check_tol + 2.0 * remez_md;
   const bool pass = lambda_max < param.hi && err_action < lim_action && err_md < lim_md;
   std::ostringstream os;
-  os << std::setprecision(6) << "[StrangeBoundsCheck] action=" << who << " refresh=" << refresh
+  os << std::setprecision(6) << "[RationalBoundsCheck] action=" << who << " refresh=" << refresh
      << " lo=" << param.lo << " hi=" << param.hi << " degree=" << param.degree
      << " degree_md=" << NegHalf.order << " lambda_max=" << lambda_max
      << " err_action=" << err_action << " err_md=" << err_md << " force_action=" << force_action
@@ -130,13 +130,13 @@ bool OneFlavourSchurRationalBoundsCheck(LinearOperatorBase<Field> &Q, const Fiel
      << " status=" << (pass ? "PASS" : "FAIL");
   std::cout << GridLogMessage << os.str() << std::endl;
   if (!pass) {
-    std::cout << GridLogMessage << "[StrangeBoundsCheck] WARNING: the rational approximation"
+    std::cout << GridLogMessage << "[RationalBoundsCheck] WARNING: the rational approximation"
               << " on [" << param.lo << ", " << param.hi << "] does not cover the spectrum of"
               << " Q = Mpc^dag Mpc (lambda_max >= hi, or |1 - Q r(Q)^p| >= lim: an eigenvalue below"
               << " lo or above hi). S, heatbath and force are wrong on those modes and the force is"
               << " not -dS/dU there. Lower lo / raise hi." << std::endl;
     if (x.bounds_check_abort) {
-      std::cout << GridLogMessage << "[StrangeBoundsCheck] bounds_check_abort is set: aborting."
+      std::cout << GridLogMessage << "[RationalBoundsCheck] bounds_check_abort is set: aborting."
                 << std::endl;
       GRID_ASSERT(pass && "rational bounds check failed (bounds_check_abort is set)");
     }

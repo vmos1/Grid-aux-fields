@@ -3,7 +3,7 @@
 // Standalone check of the Grid multigrid rung solver (src/grid_mg/) on the checkerboard the HMC
 // uses (Odd) and, by default, on Even too, before any HMC run: GridMGHierarchy (the level-1
 // near-null vectors, then Grid's multigrid library classes for every coarser level,
-// mg_upstream_hierarchy.h) and GridMGSchurSolver, built as the driver builds them. Validates
+// grid_mg_levels.h) and GridMGSchurSolver, built as the driver builds them. Validates
 // that MultiGeneralCoarsenedOperator::CoarsenOperator gives its probe phases the subspace's
 // checkerboard (without it an Odd build aborts in CBFromExpression) and the solver.
 //
@@ -356,7 +356,7 @@ int main(int argc, char **argv)
       // Galerkin defects, the stored basis (norms of exported vectors, and how far the raw
       // build vectors and the exported ones lie from its span), and one normal-equation solve per
       // coarsest level (outer iterations, as the SOLVE lines above).
-      //   recoarsen-keep0      UpstreamMGHierarchy::Recoarsen(nullptr, false): basis exported from
+      //   recoarsen-keep0      GridMGLevels::Recoarsen(nullptr, false): basis exported from
       //                        the projector store, level-2 vectors regenerated
       //   recoarsen-keep0-2    the same again (does it accumulate?)
       //   recoarsen-keep1      Recoarsen(nullptr, true): level-2 vectors kept
@@ -366,12 +366,12 @@ int main(int argc, char **argv)
       //                        rounds. If it reproduces the build while recoarsen-keep0 does
       //                        not, the in-place coarsening is sound and the exported basis is
       //                        what differs.
-      //   build-exported       UpstreamMGHierarchy::Build (fresh level objects) from the exported
+      //   build-exported       GridMGLevels::Build (fresh level objects) from the exported
       //                        basis; build-raw: the same from the raw vectors (= the build)
       if (rc_check) {
-        typedef UpstreamMGHierarchy::CoarseVector1 CV1;
-        typedef UpstreamMGHierarchy::CoarseVector2 CV2;
-        UpstreamMGHierarchy &U = H.Levels();
+        typedef GridMGLevels::CoarseVector1 CV1;
+        typedef GridMGLevels::CoarseVector2 CV2;
+        GridMGLevels &U = H.Levels();
         struct Snap {
           CV1 l1;
           CV2 l2, d;
@@ -453,7 +453,7 @@ int main(int argc, char **argv)
                       << g1 << ") L2 " << c2 << " (build " << g2 << ") | basis: |e0|^2 " << n0
                       << " |e_last|^2 " << nl << " |<e0,e1>| " << ip01 << " span defect raw " << span_raw
                       << " exported " << span_ex << " | solves iters dense " << it[0][0] << "/"
-                      << it[0][1] << " gcr " << it[1][0] << "/" << it[1][1] << " | actions builds "
+                      << it[0][1] << " gcr " << it[1][0] << "/" << it[1][1] << " | hierarchy builds "
                       << H.Builds() << " | lowmode galerkin max " << low[0] << " at |A1x|/|x| "
                       << low[1] << " |PtAPx|/|x| " << low[2] << std::endl;
           progress("measure " + stage + " end");
@@ -473,7 +473,7 @@ int main(int argc, char **argv)
           U.Recoarsen(&b, false);
         }
         measure("rawbasis-keep0", Usm, &s_build);
-        // Fresh level objects (UpstreamMGHierarchy::Build) from the exported basis, then from the
+        // Fresh level objects (GridMGLevels::Build) from the exported basis, then from the
         // raw one: tells an exported basis that differs from one coarsened in place wrongly.
         {
           std::vector<LatticeFermionF> ex = U.DiagExportBasis();

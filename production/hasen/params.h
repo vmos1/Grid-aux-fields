@@ -22,6 +22,17 @@ inline int env_int(const char *name, int def) {
   if (const char *s = std::getenv(name); s && *s) return std::atoi(s);
   return def;
 }
+// The driver's on/off switches: unset or empty = off, "0" = off, "1" = on; any other value
+// stops the run, so a typo can neither turn a switch on nor leave it silently off.
+inline bool env_switch(const char *name) {
+  const char *s = std::getenv(name);
+  if (!s || !*s) return false;
+  const std::string v(s);
+  if (v == "1") return true;
+  if (v == "0") return false;
+  std::cerr << name << "=" << s << ": must be 0 or 1.\n";
+  exit(1);
+}
 inline Coordinate env_latt(const char *name,
                             const std::vector<int> &def) {
   const char *s = std::getenv(name);

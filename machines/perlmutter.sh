@@ -48,7 +48,11 @@ export GRID_MPFR_PREFIX=/opt/cray/pe/gcc/mpfr/3.1.4
 export LD_LIBRARY_PATH="${GRID_MPFR_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
 
 # Cluster-specific dependency paths
-export CLIME_ROOT=/global/cfs/cdirs/m4599/Users/vayyar/grid_qcd/lime-install
+# LIME (libGrid's --with-lime): <workspace>/lime-install, the workspace being WS (workflow/paths.sh,
+# or the caller's) or else the folder that holds this repository. CLIME_ROOT set by the caller wins.
+_machine_ws=${WS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}
+export CLIME_ROOT=${CLIME_ROOT:-$_machine_ws/lime-install}
+unset _machine_ws
 
 # HDF5: workflow/build_grid_fork.sh configures libGrid with Grid's Hdf5IO when this prefix
 # exists (it needs the C++ API, present in the serial cray-hdf5 module); programs linked

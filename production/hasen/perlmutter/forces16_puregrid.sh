@@ -41,8 +41,11 @@
 # =============================================================================
 set -o pipefail
 
-BASE=/global/cfs/cdirs/m4599/Users/vayyar/grid_qcd
-WORKFLOW=$BASE/grid-lqcd-workflow
+# BASE: the workspace holding data/ and runs/. Default: the folder that holds this repository;
+# set BASE when the repository is a worktree outside the workspace.
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
+REPO=$(cd "$HERE/../../.." && pwd)
+BASE=${BASE:-$(cd "$REPO/.." && pwd)}
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 USAGE="usage: SLURM_JOB_ID=<id> BIN=<binary> RUN=<name> bash $0"
@@ -76,7 +79,7 @@ JOB_STATE=$(squeue -h -j "$SLURM_JOB_ID" -o %T 2>/dev/null | head -1)
 # machines/perlmutter.sh pins cray-mpich 9.0.1 + cudatoolkit 12.9 and sets LD_LIBRARY_PATH
 # from CRAY_LD_LIBRARY_PATH (without it: libcudart.so.13, exit 127).
 # shellcheck source=/dev/null
-source "$WORKFLOW/machines/perlmutter.sh" || die "sourcing $WORKFLOW/machines/perlmutter.sh failed"
+source "$REPO/machines/perlmutter.sh" || die "sourcing $REPO/machines/perlmutter.sh failed"
 set -u
 
 LDD_OUT=$(ldd "$BIN" 2>&1) || die "ldd failed on $BIN: $LDD_OUT"

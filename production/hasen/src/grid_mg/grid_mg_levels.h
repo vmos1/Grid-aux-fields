@@ -1,6 +1,6 @@
-// mg_upstream_hierarchy.h  (the HMC's multigrid on Grid's library multigrid classes)
+// grid_mg_levels.h  (the HMC's multigrid on Grid's library multigrid classes)
 //
-// UpstreamMGHierarchy: the three-level fp32 multigrid of the HMC's light-quark rungs (settings in
+// GridMGLevels: the three-level fp32 multigrid of the HMC's light-quark rungs (settings in
 // grid_mg_params.h), every level below the fine one assembled from Grid's multigrid library
 // classes. In the HMC it is GridMGHierarchy's coarse levels: GridMGHierarchy makes the level-1
 // near-null vectors and calls Build(); the rung solvers call OuterSolve().
@@ -74,7 +74,7 @@ namespace Grid {
 //   outside  used - mm: the CUDA context and kernel stacks, library workspaces, the buffers Grid
 //            allocates directly (shm comms window), and memory the MPI library still maps
 // plus rank 0's MemoryManager allocation cache (part of mm) and the multigrid's resident stores
-// (UpstreamMGHierarchy::DeviceBytes, part of mm). Grid has no value-returning device memory
+// (GridMGLevels::DeviceBytes, part of mm). Grid has no value-returning device memory
 // query (acceleratorMem() prints), hence the direct call.
 inline void GridMGMemLog(GridBase *grid, const std::string &tag, int build,
                          const std::string &where, uint64_t stores)
@@ -110,7 +110,7 @@ inline void GridMGMemLog(GridBase *grid, const std::string &tag, int build,
   std::cout << GridLogMessage << tag << os.str() << std::endl;
 }
 
-class UpstreamMGHierarchy {
+class GridMGLevels {
  public:
   static constexpr int kNb1 = 2 * kNbasis;  // level-1 coarse dof per block (gamma5-doubled)
   static constexpr int kNb2 = kNbasis2;     // level-2 coarse dof per block
@@ -147,10 +147,10 @@ class UpstreamMGHierarchy {
   //   line), owned by the caller and outliving this object: fine = Mpc applications of the
   //   V-cycle and fine smoother, coarse = level-1 applications of the level-1 solve, its
   //   smoother and the level-2 cycle.
-  UpstreamMGHierarchy(LinearOperatorBase<LatticeFermionF> &schurF, GridBase *GridF,
-                      GridBase *RBGridF, GridBase *RBGridD, int cb, const GridMGParams &params,
-                      bool with_dense, bool with_gcr, std::string name,
-                      GridMG::OpCounts &counts)
+  GridMGLevels(LinearOperatorBase<LatticeFermionF> &schurF, GridBase *GridF,
+               GridBase *RBGridF, GridBase *RBGridD, int cb, const GridMGParams &params,
+               bool with_dense, bool with_gcr, std::string name,
+               GridMG::OpCounts &counts)
       : schurF_(schurF), GridF_(GridF), RBGridF_(RBGridF), RBGridD_(RBGridD), cb_(cb),
         params_(params), with_dense_(with_dense), with_gcr_(with_gcr), name_(std::move(name)),
         counts_(&counts),
@@ -187,9 +187,9 @@ class UpstreamMGHierarchy {
               << (with_gcr_ ? " gcr" : "") << std::endl;
   }
 
-  ~UpstreamMGHierarchy() { DestroyLevels(); }
-  UpstreamMGHierarchy(const UpstreamMGHierarchy &) = delete;
-  UpstreamMGHierarchy &operator=(const UpstreamMGHierarchy &) = delete;
+  ~GridMGLevels() { DestroyLevels(); }
+  GridMGLevels(const GridMGLevels &) = delete;
+  GridMGLevels &operator=(const GridMGLevels &) = delete;
 
   // Build every level from the given level-1 near-null vectors (fp32, red-black, cb_). The
   // vectors are copied: CoarsenOperator block-orthonormalises its input in place.
@@ -271,11 +271,7 @@ class UpstreamMGHierarchy {
     times_.chains = (t5 - t4) / 1.0e6;
     times_.total = (t5 - t0) / 1.0e6;
     times_.l2_kept = false;
-    std::cout << GridLogMessage << Tag() << "build: level-1 coarsen " << times_.l1_coarsen
-              << " s, level-2 vectors " << times_.l2_vectors << " s, level-2 coarsen "
-              << times_.l2_coarsen << " s, dense bottom " << times_.dense << " s, chains "
-              << times_.chains << " s, total " << times_.total
-              << " s (level-1 vectors not included: an input)" << std::endl;
+    // No log line here: the caller prints this split (Times()) in its own build line.
   }
 
   // Renew the coarse levels IN PLACE on the fine operator's current gauge field (the caller has
@@ -736,7 +732,7 @@ class UpstreamMGHierarchy {
   {
     return Coordinate(std::vector<int>({1, p[0], p[1], p[2], p[3]}));
   }
-  std::string Tag() const { return "[UpstreamMG " + name_ + "] "; }
+  std::string Tag() const { return "[GridMGLevels " + name_ + "] "; }
   // GRID_MG_MEM_LOG=2: a device memory line after a step of Build or Recoarsen (collective, see
   // GridMGMemLog), numbered by setup action (Build and Recoarsen calls).
   void MemLogStep(const char *where)

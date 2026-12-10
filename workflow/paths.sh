@@ -12,7 +12,7 @@ REPO=${REPO:-$(cd "$_paths_here/.." && pwd)}
 WS=${WS:-$(cd "$REPO/.." && pwd)}
 TREE=${TREE:-$REPO}
 BUILD=${BUILD:-$WS/builds/grid/build-gpu}
-INSTALL_PREFIX=${INSTALL_PREFIX:-$WS/installs/grid-aux-fields-gpu}
+INSTALL_PREFIX=${INSTALL_PREFIX:-$WS/installs/grid-optim-clover-gpu}
 INSTALL_BIN=${INSTALL_BIN:-$INSTALL_PREFIX/bin}
 MACHINE_ENV=${MACHINE_ENV:-$REPO/machines/perlmutter.sh}
 unset _paths_here

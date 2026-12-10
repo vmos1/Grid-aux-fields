@@ -14,7 +14,7 @@
 //
 // Each Mpc solve is a FRESH fp64 MrhsPGCRNonHermitian (Grid's class) on the action's own linop
 // from a zero guess, preconditioned by the shared GridMGHierarchy's fp32 chain on the dense or
-// GCR coarsest level, as this solver was built (UpstreamMGHierarchy::OuterSolve). Correctness
+// GCR coarsest level, as this solver was built (GridMGLevels::OuterSolve). Correctness
 // therefore never depends on the hierarchy's age: the multigrid only preconditions. After each
 // solve one extra linop.Op gives the true relative residual |Mpc x - b| / |b|, which is logged
 // and drives the two rebuild tiers:
@@ -253,7 +253,7 @@ class GridMGSchurSolver : public RungSolverBase {
     return st;
   }
 
-  // One line per Mpc solve (GRID_MG_VERBOSE >= 1). "vcycle_applies fine N coarse M" counts the
+  // One line per Mpc solve (GRID_MG_VERBOSE >= 1). "op_applies fine N coarse M" counts the
   // operator applications of this solve's chain (fine = Mpc, coarse = level-1 operator; OpCounts,
   // mg_solvers.h), not V-cycles.
   void Log(int which, const SolveStats &st, long long fine0, long long coarse0,
@@ -263,9 +263,9 @@ class GridMGSchurSolver : public RungSolverBase {
     std::cout << GridLogMessage << Tag() << "solve " << which << "/2 iters " << st.iterations
               << " true_rel_residual " << st.true_residual << " tol " << tol_ << " seconds "
               << st.seconds << " gen " << H_.Generation() << " build " << H_.Builds()
-              << " vcycle_applies fine " << (H_.Counts().fine - fine0) << " coarse "
+              << " op_applies fine " << (H_.Counts().fine - fine0) << " coarse "
               << (H_.Counts().coarse - coarse0) << suffix
-              << (dense_ ? " upstream bottom dense" : " upstream bottom gcr") << std::endl;
+              << (dense_ ? " bottom dense" : " bottom gcr") << std::endl;
   }
 
   GridMGHierarchy &H_;

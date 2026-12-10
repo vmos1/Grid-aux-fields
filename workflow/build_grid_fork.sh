@@ -68,7 +68,7 @@ prepare() {
   else
     if [[ ! -f "${EIGEN_ARCHIVE}" ]]; then
       mkdir -p "$(dirname "${EIGEN_ARCHIVE}")"
-      wget --no-check-certificate --output-document="${EIGEN_ARCHIVE}" "${EIGEN_URL}"
+      wget --output-document="${EIGEN_ARCHIVE}" "${EIGEN_URL}"
     fi
     printf '%s  %s\n' "${EIGEN_SHA256}" "${EIGEN_ARCHIVE}" | sha256sum --check
     [[ -d "${EIGEN_DIR}" ]] || tar -xjf "${EIGEN_ARCHIVE}" -C "$(dirname "${EIGEN_DIR}")"

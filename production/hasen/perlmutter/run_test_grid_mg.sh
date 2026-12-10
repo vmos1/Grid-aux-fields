@@ -8,8 +8,8 @@
 #   e.g.  SLURM_JOB_ID=123 RUN=mgtest16 BIN=<INSTALL_BIN>/test_grid_mg_odd
 #           bash run_test_grid_mg.sh --cfg <gauge configuration> --cb both   (one line)
 #         (test_grid_mg_odd, test_fused_clover_force and test_fast_import require --cfg)
-# Env:    BIN (default production/hasen/bin/test_grid_mg_odd; the build scripts install to
-#         INSTALL_BIN of workflow/paths.sh, so give BIN), MPI_GEOM (default 1.1.2.2),
+# Env:    BIN (default INSTALL_BIN/test_grid_mg_odd, INSTALL_BIN of workflow/paths.sh, where
+#         workflow/build_tests_fork.sh installs the tests), MPI_GEOM (default 1.1.2.2),
 #         LATT (default 16.16.16.48), GRID_MG_* (hierarchy knobs, see
 #         src/grid_mg/grid_mg_params.h), ENV_SCRIPT (default machines/perlmutter.sh of this
 #         repository), RUNS_DIR, SRUN_EXTRA (e.g. --overlap).
@@ -17,14 +17,14 @@
 
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
-HB=$(cd "$HERE/.." && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
 BASE=$(cd "$REPO/.." && pwd)
+source "$REPO/workflow/paths.sh"  # INSTALL_BIN
 die() { echo "run_test_grid_mg: $*" >&2; exit 1; }
 
 : "${SLURM_JOB_ID:?set SLURM_JOB_ID to an existing allocation}"
 : "${RUN:?set RUN=<name> for the run directory}"
-BIN=${BIN:-$HB/bin/test_grid_mg_odd}
+BIN=${BIN:-$INSTALL_BIN/test_grid_mg_odd}
 [ -x "$BIN" ] || die "binary not executable: $BIN"
 MPI_GEOM=${MPI_GEOM:-1.1.2.2}
 LATT=${LATT:-16.16.16.48}

@@ -1,7 +1,7 @@
 // grid_mg_params.h  (parameters of the multigrid rung solver)
 //
 // Every tunable of the Grid multigrid rung solver (GridMGHierarchy and the coarse levels it
-// builds from Grid's library classes, mg_upstream_hierarchy.h). The hierarchy coarsens
+// builds from Grid's library classes, grid_mg_levels.h). The hierarchy coarsens
 // SchurDiagMooeeOperator, the operator the HMC action solves.
 //
 // The fine post-smoother defaults to 4 GCR steps; GRID_MG_SMOOTHER_NSTEP=8 is the variant with
@@ -151,7 +151,7 @@ struct GridMGParams {
   // Grid's PGCR solvers (the outer solve, smoothers, coarse solves, level-2 vector generation)
   // are muted at every level.
   int verbose = 1;
-  // GRID_MG_MEM_LOG: device memory lines (GridMGMemLog, mg_upstream_hierarchy.h), logging only.
+  // GRID_MG_MEM_LOG: device memory lines (GridMGMemLog, grid_mg_levels.h), logging only.
   // 0 = none; 1 = one line at the end of every setup action (rebuild, recoarsen, refresh); 2 = +
   // the action's sub-steps. Not part of the recipe (Values, Recipe): it changes what is
   // printed, never what is computed.

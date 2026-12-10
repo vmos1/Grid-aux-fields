@@ -50,9 +50,15 @@
 // odd block (DiagonalOdd/TriangleOdd, DiagonalInvOdd/TriangleInvOdd); Lambda lives on odd
 // sites, Even = 0.
 // Check: S_odd(U) == S_even(U shifted by one site in x), and likewise the force, to roundoff.
+//
+// Switches (strict 0/1, HasenSwitch in hasen/default_on_switch.h: unset or empty = the default,
+// any value other than 0 or 1 stops the run): WCF_LOGDET_GPU (S on the device, default 1 under
+// CUDA), WCF_LOGDET_DERIV_GPU (the half-lattice force, default 1), WCF_BUFFERS_TRANSIENT (free
+// the device buffers of S after every call, default 0).
 
 #include <Grid/qcd/action/fermion/CompactWilsonCloverFermion.h>
 #include <Grid/algorithms/blas/BatchedBlas.h>
+#include <Grid/qcd/action/pseudofermion/hasen/default_on_switch.h>
 #include <Grid/qcd/action/pseudofermion/hasen/import_guard.h>
 #include <Grid/qcd/action/pseudofermion/hasen/clover_cmunu.h>  // staple cache + CloverSetCheckerboard (default off)
 #ifdef GRID_CUDA
@@ -224,10 +230,8 @@ public:
     // WCF_BUFFERS_TRANSIENT=1 frees the buffers after every call, so they hold no device
     // memory between calls.  S() runs only twice per trajectory (initial and final H), so
     // re-allocating them costs little.
-    static int transient = []() {
-      const char *e = std::getenv("WCF_BUFFERS_TRANSIENT");
-      return (e && *e && std::atoi(e)) ? 1 : 0;
-    }();
+    static const bool transient =
+        HasenSwitch("WCF_BUFFERS_TRANSIENT", false, "0 or 1 (unset or empty = 0, the default).");
     if (transient) {
       M_dev.resize(0);  pivot.resize(0);  info.resize(0);
       Aptrs.resize(0);  logdet_per_site.resize(0);
@@ -246,11 +250,8 @@ public:
     ReconstructBlock(CTe);
 
 #if defined(GRID_CUDA)
-    static int use_gpu = []() {
-      const char *e = std::getenv("WCF_LOGDET_GPU");
-      if (!e || !*e) return 1;  // default ON
-      return std::atoi(e);
-    }();
+    static const bool use_gpu =
+        HasenSwitch("WCF_LOGDET_GPU", true, "0 or 1 (unset or empty = 1, the default).");
     if (use_gpu) {
       RealD logdet = compute_logdet_gpu(CTe);
       FermOp.GaugeGrid()->GlobalSum(logdet);
@@ -291,11 +292,9 @@ public:
   }
 
   void deriv(const GaugeField &U, GaugeField &dSdU) override {
-    static int use_gpu = []() {
-      const char *e = std::getenv("WCF_LOGDET_DERIV_GPU");
-      if (!e || !*e) return 1;  // default ON, same result as deriv_cpu
-      return std::atoi(e);
-    }();
+    // Default 1; the same result as deriv_cpu.
+    static const bool use_gpu =
+        HasenSwitch("WCF_LOGDET_DERIV_GPU", true, "0 or 1 (unset or empty = 1, the default).");
     if (use_gpu) { deriv_gpu(U, dSdU); return; }
     deriv_cpu(U, dSdU);
   }

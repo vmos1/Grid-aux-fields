@@ -125,7 +125,7 @@ public:
   //////////////////////////////////////////////////////////////////////////////////////////
   // Runtime gates of the batched smearing pullback (update_P_batched below).  Read once
   // (function-local statics).  Strict parse: unset, empty or 0 = off; 1 = on; any other
-  // value stops the run with an error message and a GRID_ASSERT.
+  // value stops the run with an error message on Grid's error log stream and a GRID_ASSERT.
   //////////////////////////////////////////////////////////////////////////////////////////
   static bool batch_smear_gate(const char *name) {
     const char *v = std::getenv(name);
@@ -133,7 +133,7 @@ public:
     const std::string s(v);
     if (s == "1") return true;
     if (s == "0") return false;
-    std::cerr << name << "=" << v << ": must be 0 or 1." << std::endl;
+    std::cout << GridLogError << name << "=" << v << ": must be 0 or 1." << std::endl;
     const bool switch_value_is_0_or_1 = false;
     GRID_ASSERT(switch_value_is_0_or_1);
     return false;

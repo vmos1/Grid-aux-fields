@@ -73,8 +73,11 @@
 # =============================================================================
 set -o pipefail
 
-BASE=${BASE:-/global/cfs/cdirs/m4599/Users/vayyar/grid_qcd}   # workspace holding data/ (and runs/ unless RUNS_DIR is set)
-WORKFLOW=$BASE/grid-lqcd-workflow
+# BASE: the workspace holding data/ (and runs/ unless RUNS_DIR is set). Default: the folder that
+# holds this repository; set BASE when the repository is a worktree outside the workspace.
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
+REPO=$(cd "$HERE/../../.." && pwd)
+BASE=${BASE:-$(cd "$REPO/.." && pwd)}
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 USAGE="usage: SLURM_JOB_ID=<id> BIN=<binary> RUN=<name> bash $0"
@@ -122,7 +125,7 @@ JOB_STATE=$(squeue -h -j "$SLURM_JOB_ID" -o %T 2>/dev/null | head -1)
 # LD_LIBRARY_PATH from CRAY_LD_LIBRARY_PATH plus the MPFR lib. Without it the
 # binary dies with libcudart.so.13 / libmpfr.so.4, exit 127.
 # shellcheck source=/dev/null
-ENV_SCRIPT=${ENV_SCRIPT:-$WORKFLOW/machines/perlmutter.sh}
+ENV_SCRIPT=${ENV_SCRIPT:-$REPO/machines/perlmutter.sh}
 source "$ENV_SCRIPT" || die "sourcing $ENV_SCRIPT failed"
 set -u
 

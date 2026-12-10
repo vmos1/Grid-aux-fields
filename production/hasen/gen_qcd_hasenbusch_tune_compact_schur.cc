@@ -270,13 +270,16 @@ int main(int argc, char **argv) {
   if (const char *ms = std::getenv("MDSTEPS"); ms && *ms) mdsteps = std::atoi(ms);
   std::cout << GridLogMessage << "N_TRAJ=" << n_traj
             << "  MDSTEPS=" << mdsteps << std::endl;
+  // FORCES_ONLY=1: force evaluations at the imported configuration, no trajectory (the
+  // FORCES_ONLY block below). A strict switch (params.h env_switch): unset, empty or 0 = HMC.
+  const bool forces_only = HasenHMC::detail::env_switch("FORCES_ONLY");
 
   // -- TRAJL is MANDATORY for HMC (no compiled-in default) ---------------------
   // A silent trajL default lets runs differ in trajectory length unnoticed,
   // making HMC timings non-comparable.  Require TRAJL explicitly
   // and fail fast HERE -- before the config load.  Forces-only
   // runs don't use the integrator, so they are exempt.
-  if (std::getenv("FORCES_ONLY") == nullptr) {
+  if (!forces_only) {
     const char *tl = std::getenv("TRAJL");
     if (!tl || !*tl) {
       std::cout << GridLogMessage
@@ -472,18 +475,12 @@ int main(int argc, char **argv) {
   // Hopping derivatives, LogDets and STRANGE_EVEN are untouched.  Exact up to
   // summation order.  Strict parse: unset, empty or 0 = per-call derivatives (byte-identical,
   // nothing printed); 1 = on (one log line here, one per action at its first fused pass).
-  if (const char *v = std::getenv("HASEN_GRID_FUSED_CLOVER_FORCE"); v && *v) {
-    const std::string s(v);
-    if (s == "1") {
-      FusedCloverForceEnabled() = true;
-      std::cout << GridLogMessage
-                << "HASEN_GRID_FUSED_CLOVER_FORCE=1: fused clover force ON (ratio rungs, tail, "
-                   "strange MP RHMC: one accumulated outer product, one clover pass per force call)"
-                << std::endl;
-    } else if (s != "0") {
-      std::cerr << "HASEN_GRID_FUSED_CLOVER_FORCE=" << v << ": must be 0 or 1.\n";
-      exit(1);
-    }
+  if (HasenHMC::detail::env_switch("HASEN_GRID_FUSED_CLOVER_FORCE")) {
+    FusedCloverForceEnabled() = true;
+    std::cout << GridLogMessage
+              << "HASEN_GRID_FUSED_CLOVER_FORCE=1: fused clover force ON (ratio rungs, tail, "
+                 "strange MP RHMC: one accumulated outer product, one clover pass per force call)"
+              << std::endl;
   }
 
   // -- HASEN_GRID_RELIABLE_CG: one reliable-update CG for the light mixed-CG solves ------
@@ -500,28 +497,22 @@ int main(int argc, char **argv) {
   // multishift, Grid-MG.  Strict parse: unset, empty or 0 = MPCG, byte-identical, nothing printed
   // and the DELTA variable not read; 1 = on (one log line here); other values exit(1).
   RealD grid_reliable_cg_delta = 0.0;  // 0 = off (the MixedPrecCG* solvers' MPCG)
-  if (const char *v = std::getenv("HASEN_GRID_RELIABLE_CG"); v && *v) {
-    const std::string s(v);
-    if (s == "1") {
-      grid_reliable_cg_delta = 0.01;
-      if (const char *d = std::getenv("HASEN_GRID_RELIABLE_CG_DELTA"); d && *d) {
-        char *end = nullptr;
-        grid_reliable_cg_delta = std::strtod(d, &end);
-        if (end == d || *end != '\0' ||
-            !(grid_reliable_cg_delta > 0.0 && grid_reliable_cg_delta < 1.0)) {
-          std::cerr << "HASEN_GRID_RELIABLE_CG_DELTA=" << d << ": must be a number in (0,1).\n";
-          exit(1);
-        }
+  if (HasenHMC::detail::env_switch("HASEN_GRID_RELIABLE_CG")) {
+    grid_reliable_cg_delta = 0.01;
+    if (const char *d = std::getenv("HASEN_GRID_RELIABLE_CG_DELTA"); d && *d) {
+      char *end = nullptr;
+      grid_reliable_cg_delta = std::strtod(d, &end);
+      if (end == d || *end != '\0' ||
+          !(grid_reliable_cg_delta > 0.0 && grid_reliable_cg_delta < 1.0)) {
+        std::cerr << "HASEN_GRID_RELIABLE_CG_DELTA=" << d << ": must be a number in (0,1).\n";
+        exit(1);
       }
-      std::cout << GridLogMessage
-                << "HASEN_GRID_RELIABLE_CG=1: light mixed-precision CG solves (tail deriv, "
-                   "HASEN_GRID_MIXED_CG_* rungs) = ConjugateGradientReliableUpdate, Delta="
-                << grid_reliable_cg_delta << " on |r|^2, fp32 iterations max " << cg_max
-                << ", fp64 clean-up CG at the same tol" << std::endl;
-    } else if (s != "0") {
-      std::cerr << "HASEN_GRID_RELIABLE_CG=" << v << ": must be 0 or 1.\n";
-      exit(1);
     }
+    std::cout << GridLogMessage
+              << "HASEN_GRID_RELIABLE_CG=1: light mixed-precision CG solves (tail deriv, "
+                 "HASEN_GRID_MIXED_CG_* rungs) = ConjugateGradientReliableUpdate, Delta="
+              << grid_reliable_cg_delta << " on |r|^2, fp32 iterations max " << cg_max
+              << ", fp64 clean-up CG at the same tol" << std::endl;
   }
 
   // -- Actions ---------------------------------------------------------------
@@ -560,19 +551,10 @@ int main(int argc, char **argv) {
   std::vector<std::unique_ptr<MixedPrecCGRungSolver>> GridMixedRungSolver(n_pf);
   std::vector<std::unique_ptr<MixedPrecCGRungSolver>> GridMixedHeatbathSolver(n_pf);
   std::vector<std::unique_ptr<Action<LatticeGaugeField>>> RatioPF;
-  // Lenient rung-list parse (atoi per comma-separated token, empty tokens skipped), used for
-  // FORCES_SKIP_RUNGS and HASEN_STRANGE_RUNGS.  Unset or empty = the empty set.
-  auto parse_rung_list = [](const char *env) {
-    std::set<int> out;
-    if (const char *v = std::getenv(env); v && *v) {
-      std::stringstream ss(v);
-      std::string tok;
-      while (std::getline(ss, tok, ',')) if (!tok.empty()) out.insert(std::atoi(tok.c_str()));
-    }
-    return out;
-  };
-  // Strict parse of a HASEN_GRID_* rung list (ratio rungs only; a typo must not silently
-  // become rung 0, as atoi would make it). Unset or empty = the empty set.
+  // Strict parse of every rung list (the HASEN_GRID_* solver routes, HASEN_STRANGE_RUNGS,
+  // FORCES_SKIP_RUNGS): comma-separated ratio-rung indices 0 <= k < n_pf, the tail is not a
+  // rung; a token that is not an index, or is out of range, stops the run (a typo must not
+  // silently become rung 0, as atoi would make it). Unset or empty = the empty set.
   auto parse_grid_rung_list = [n_pf](const char *name) {
     std::set<int> out;
     const char *v = std::getenv(name);
@@ -601,7 +583,7 @@ int main(int argc, char **argv) {
     return out;
   };
   // -- Grid-MG coarsest level per solve: HASEN_GRID_MG_DENSE_RUNGS, _DENSE_HEATBATH_RUNGS --
-  // The Grid-MG solve chains (src/grid_mg/mg_upstream_hierarchy.h) end on the exact dense
+  // The Grid-MG solve chains (src/grid_mg/grid_mg_levels.h) end on the exact dense
   // coarsest-level solve (DenseCoarseMatrix) or on one GCR pass (GRID_MG_COARSE2_*). Default:
   // dense for the deriv/action solves of rungs 0,1 and the heatbath of rung 0 (the two lightest
   // masses), on those of them that use the multigrid at all; GCR
@@ -659,9 +641,9 @@ int main(int argc, char **argv) {
     // FORCES_ONLY: a skipped rung never solves, so it must not be the donor (the hierarchy
     // imports its gauge only through the donor): drop skipped rungs, and the lowest SURVIVING
     // listed rung becomes the donor.
-    if (std::getenv("FORCES_ONLY") != nullptr) {
-      std::set<int> fo_skip = parse_rung_list("FORCES_SKIP_RUNGS");
-      if (std::getenv("FORCES_SKIP_LIGHT") != nullptr)
+    if (forces_only) {
+      std::set<int> fo_skip = parse_grid_rung_list("FORCES_SKIP_RUNGS");
+      if (HasenHMC::detail::env_switch("FORCES_SKIP_LIGHT"))
         for (int k = 0; k < n_pf; ++k) fo_skip.insert(k);
       for (int k : fo_skip)
         if (grid_mg_rungs.erase(k)) grid_mg_fo_skipped.insert(k);
@@ -913,16 +895,14 @@ int main(int argc, char **argv) {
   // paired with the even log-det samples |det M| det M_ee / det M_oo instead of |det M|.
   // The block follows the pseudofermion automatically. HASEN_GRID_STRANGE_LOGDET_ODD=1|0 forces
   // it (0 with an even pseudofermion gives that mis-paired action, for comparison runs
-  // only, and says so loudly).
-  const bool strange_even_pf = [] {
-    if (std::getenv("STRANGE_EVEN") != nullptr) return true;
-    return false;
-  }();
+  // only, and says so loudly). Both are strict switches (params.h env_switch): STRANGE_EVEN
+  // unset, empty or 0 = the odd pseudofermion; HASEN_GRID_STRANGE_LOGDET_ODD unset or empty =
+  // follow the pseudofermion; any value other than 0 or 1 stops the run.
+  const bool strange_even_pf = HasenHMC::detail::env_switch("STRANGE_EVEN");
   const bool strange_logdet_odd = [strange_even_pf] {
     const char *e = std::getenv("HASEN_GRID_STRANGE_LOGDET_ODD");
-    if (e && e[0] == '1') return true;
-    if (e && e[0] == '0') return false;
-    return strange_even_pf;
+    if (!e || !*e) return strange_even_pf;
+    return HasenHMC::detail::env_switch("HASEN_GRID_STRANGE_LOGDET_ODD");
   }();
   QCDLogDetCompactCloverEOAction<WilsonImplR> StrangeLogDet(StrangeOp, 1,
                                                             strange_logdet_odd ? Odd : Even);
@@ -967,15 +947,7 @@ int main(int argc, char **argv) {
       HasenHMC::detail::env_real("TUNE_CG_TOL_STRANGE_MD", cg_tol_strange);
   const int rat_bc_freq = HasenHMC::detail::env_int("RAT_BOUNDS_CHECK_FREQ", 0);
   const RealD rat_bc_tol = HasenHMC::detail::env_real("RAT_BOUNDS_CHECK_TOL", 1e-6);
-  bool rat_bc_abort = false;
-  if (const char *v = std::getenv("RAT_BOUNDS_CHECK_ABORT"); v && *v) {
-    const std::string s(v);
-    if (s == "1") rat_bc_abort = true;
-    else if (s != "0") {
-      std::cerr << "RAT_BOUNDS_CHECK_ABORT=" << v << ": must be 0 or 1.\n";
-      exit(1);
-    }
-  }
+  const bool rat_bc_abort = HasenHMC::detail::env_switch("RAT_BOUNDS_CHECK_ABORT");
   if (rat_degree_md < 1 || rat_bc_freq < 0 || !(cg_tol_strange_md > 0.0) || !(rat_bc_tol > 0.0)) {
     std::cerr << "RAT_DEGREE_MD=" << rat_degree_md << " RAT_BOUNDS_CHECK_FREQ=" << rat_bc_freq
               << " TUNE_CG_TOL_STRANGE_MD=" << cg_tol_strange_md << " RAT_BOUNDS_CHECK_TOL="
@@ -1003,7 +975,7 @@ int main(int argc, char **argv) {
   std::unique_ptr<OneFlavourSchurCloverRationalActionEven<WilsonImplR, WCF>>
       StrangeEven;
   Action<LatticeGaugeField> *StrangePtr = nullptr;
-  if (std::getenv("STRANGE_EVEN") != nullptr) {
+  if (strange_even_pf) {
     // EVEN-parity Schur (same parity as the QUDA force path) so a pure-grid vs
     // grid-quda comparison is same-pseudofermion; default unset -> stock ODD.
     StrangeEven = std::make_unique<
@@ -1120,7 +1092,7 @@ int main(int argc, char **argv) {
               << ".  Use exactly one family (unset the legacy knobs, even at their defaults).\n";
     exit(1);
   }
-  std::set<int> strange_rungs = parse_rung_list("HASEN_STRANGE_RUNGS");
+  std::set<int> strange_rungs = parse_grid_rung_list("HASEN_STRANGE_RUNGS");
 
   int lvl_light = 0, lvl_strange = 0, lvl_tail = 0, lvl_gauge = 1;
   int lvl_mult[kMaxLevels] = {1, 1, 1, 1};
@@ -1395,7 +1367,11 @@ int main(int argc, char **argv) {
   // skipped scan rather than quoting its numbers from a full scan.
   // A skipped Grid-MG donor rung is handled where the hierarchy is built: the lowest
   // surviving listed rung becomes the donor.
-  if (std::getenv("FORCES_ONLY") != nullptr) {
+  // Parsing: FORCES_ONLY, FORCES_SKIP_STRANGE/_GAUGE/_LIGHT/_TAIL, FORCES_SKIP_NO_RNG_COMPENSATE,
+  // FORCES_STIFFNESS and FORCES_STIFF_ONESIDED are strict switches (params.h env_switch: unset,
+  // empty or 0 = off, 1 = on, anything else stops the run); FORCES_SKIP_RUNGS is a strict rung
+  // list (parse_grid_rung_list: 0 <= k < n_pf).
+  if (forces_only) {
     int nsamp = 1;
     if (const char *ns = std::getenv("FORCES_SAMPLES"); ns && *ns) nsamp = std::atoi(ns);
 
@@ -1459,15 +1435,20 @@ int main(int argc, char **argv) {
     //   gram0, dir, stiff, gram, gaugecheck; 10 significant digits.
     // Memory: nref stored forces + nref stored M_a vhat (while a Gram direction runs) + 8
     // work fields (P, v, vhat, U+, U-, F+, F-, D2), each a full gauge field.
-    if (std::getenv("FORCES_STIFFNESS") != nullptr) {
+    if (HasenHMC::detail::env_switch("FORCES_STIFFNESS")) {
       typedef LatticeGaugeField GF;
+      // A skip asked for: a FORCES_SKIP_* switch at 1, or a non-empty FORCES_SKIP_RUNGS.
+      auto skip_requested = [&](const std::string &k) {
+        if (k == "FORCES_SKIP_RUNGS") return !parse_grid_rung_list(k.c_str()).empty();
+        return HasenHMC::detail::env_switch(k.c_str());
+      };
       for (const char *k : {"FORCES_SKIP_STRANGE", "FORCES_SKIP_GAUGE", "FORCES_SKIP_LIGHT",
                             "FORCES_SKIP_TAIL", "FORCES_SKIP_RUNGS"})
-        if (std::getenv(k) != nullptr) {
+        if (skip_requested(k)) {
           std::cout << GridLogError << "[FORCES_STIFF] FATAL: " << k
                     << " is not supported with FORCES_STIFFNESS=1 (heatbaths run in the "
                        "integrator's order, nothing is skipped)" << std::endl;
-          assert(0 && "FORCES_SKIP_* with FORCES_STIFFNESS");
+          GRID_ASSERT(0 && "FORCES_SKIP_* with FORCES_STIFFNESS");
         }
       auto csv = [](const char *name, const std::string &dflt) {
         std::vector<std::string> out;
@@ -1486,13 +1467,13 @@ int main(int argc, char **argv) {
       const std::vector<std::string> eps_str = csv("FORCES_STIFF_EPS", "1e-3");
       std::vector<double> eps_list;
       for (auto &t : eps_str) eps_list.push_back(std::atof(t.c_str()));
-      const bool central = std::getenv("FORCES_STIFF_ONESIDED") == nullptr;
+      const bool central = !HasenHMC::detail::env_switch("FORCES_STIFF_ONESIDED");
       const char *gram_env = std::getenv("FORCES_STIFF_GRAM");
       const std::string gram_mode = (gram_env && *gram_env) ? std::string(gram_env) : std::string("P");
       if (gram_mode != "P" && gram_mode != "all" && gram_mode != "0") {
         std::cout << GridLogError << "[FORCES_STIFF] FATAL: FORCES_STIFF_GRAM must be P, all or 0, got '"
                   << gram_mode << "'" << std::endl;
-        assert(0 && "bad FORCES_STIFF_GRAM");
+        GRID_ASSERT(0 && "bad FORCES_STIFF_GRAM");
       }
       const std::vector<std::string> diff_list = csv("FORCES_STIFF_ACTIONS", "");
       const std::set<std::string> diff_acts(diff_list.begin(), diff_list.end());
@@ -1519,20 +1500,20 @@ int main(int argc, char **argv) {
             && ref_index(d) < 0) {
           std::cout << GridLogError << "[FORCES_STIFF] FATAL: FORCES_STIFF_DIRS entry '" << d
                     << "' is not one of gauge,tail,strange,light,P,none,each or a level name" << std::endl;
-          assert(0 && "bad FORCES_STIFF_DIRS");
+          GRID_ASSERT(0 && "bad FORCES_STIFF_DIRS");
         }
         dirs.push_back(d);
       }
       for (double e : eps_list)
         if (!(e > 0.0)) {
           std::cout << GridLogError << "[FORCES_STIFF] FATAL: FORCES_STIFF_EPS entries must be > 0" << std::endl;
-          assert(0 && "bad FORCES_STIFF_EPS");
+          GRID_ASSERT(0 && "bad FORCES_STIFF_EPS");
         }
       for (auto &nm : diff_acts)
         if (ref_index(nm) < 0) {
           std::cout << GridLogError << "[FORCES_STIFF] FATAL: FORCES_STIFF_ACTIONS entry '" << nm
                     << "' is not a FORCES_ONLY level name" << std::endl;
-          assert(0 && "bad FORCES_STIFF_ACTIONS");
+          GRID_ASSERT(0 && "bad FORCES_STIFF_ACTIONS");
         }
       const int ig = ref_index("Gauge");
       const double gsites = (double)Grid_.gSites();
@@ -1701,11 +1682,11 @@ int main(int argc, char **argv) {
       return 0;
     }
 
-    const bool skip_strange = std::getenv("FORCES_SKIP_STRANGE") != nullptr;
-    const bool skip_gauge   = std::getenv("FORCES_SKIP_GAUGE")   != nullptr;
-    const bool skip_light   = std::getenv("FORCES_SKIP_LIGHT")   != nullptr;  // LogDet + PF ladder + Schur PF
-    const bool skip_tail    = std::getenv("FORCES_SKIP_TAIL")    != nullptr;  // bare-det tail (LightSchurPF) only
-    const std::set<int> skip_rungs = parse_rung_list("FORCES_SKIP_RUNGS");
+    const bool skip_strange = HasenHMC::detail::env_switch("FORCES_SKIP_STRANGE");
+    const bool skip_gauge   = HasenHMC::detail::env_switch("FORCES_SKIP_GAUGE");
+    const bool skip_light   = HasenHMC::detail::env_switch("FORCES_SKIP_LIGHT");  // LogDet + PF ladder + Schur PF
+    const bool skip_tail    = HasenHMC::detail::env_switch("FORCES_SKIP_TAIL");   // bare-det tail (LightSchurPF) only
+    const std::set<int> skip_rungs = parse_grid_rung_list("FORCES_SKIP_RUNGS");
     auto skip = [&](const std::string &nm) {
       if (skip_strange && (nm == "Strange" || nm == "StrangeLogDet")) return true;
       if (skip_gauge   && nm == "Gauge") return true;
@@ -1728,11 +1709,11 @@ int main(int argc, char **argv) {
     // and full scans stay paired draw-for-draw.  Cost is one gaussian fill
     // in place of a heatbath solve.
     // Scope is limited to the rungs/tail skipped via FORCES_SKIP_RUNGS / FORCES_SKIP_TAIL,
-    // and it is off whenever FORCES_SKIP_LIGHT is set: FORCES_SKIP_LIGHT / _STRANGE / _GAUGE
+    // and it is off whenever FORCES_SKIP_LIGHT=1: FORCES_SKIP_LIGHT / _STRANGE / _GAUGE
     // skip without replaying the draws.  FORCES_SKIP_NO_RNG_COMPENSATE=1 turns it off (the
     // skipped draws then shift the stream).
     const bool rng_compensate = (!skip_rungs.empty() || skip_tail) && !skip_light
-                             && std::getenv("FORCES_SKIP_NO_RNG_COMPENSATE") == nullptr;
+                             && !HasenHMC::detail::env_switch("FORCES_SKIP_NO_RNG_COMPENSATE");
     auto skipped_with_compensation = [&](const std::string &nm) {
       if (skip_tail && nm == "LightSchurPF") return true;
       if (!skip_rungs.empty() && nm.rfind("PF", 0) == 0)

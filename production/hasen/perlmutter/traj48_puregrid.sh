@@ -22,6 +22,8 @@
 # totalGlobalMem line and nvidia-smi memory.total. Never merge 40 and 80 GB rows.
 #
 # Caller overrides (everything else is fixed in this script):
+#   BASE                the workspace holding data/ and runs/; default: the folder that holds
+#                       this repository (set it when running from a worktree elsewhere)
 #   LADDER_PROFILE      baseG (default), c3, c2, c1 or custom: ladder and level layout, section 6
 #   N_TRAJ              default 1: trajectories in THIS run
 #   HMC_SEED_OFFSET     default 0; fresh start only (a resume restores the RNG state)
@@ -55,8 +57,7 @@
 #   LAUNCH_PREFIX       (profiling) words inserted between select_gpu and the binary,
 #                       split on spaces, e.g. the caller's own wrapper that runs Nsight
 #                       Systems on some ranks (none is in this tree). Empty (default) = the
-#                       plain launch line. Recorded in the ENV line only when set, with the
-#                       NSYS_* variables such a wrapper may read (field NSYS).
+#                       plain launch line. Recorded in the ENV line only when set.
 #   SRUN_EXTRA          appended verbatim to srun (e.g. --overlap)
 #   GRID_EXTRA_ARGS     Grid flags appended to GRID_ARGS, word-split, e.g.
 #                       "--log Error,Warning,Message,Performance" for GridLogPerformance lines.
@@ -111,8 +112,11 @@
 # =============================================================================
 set -o pipefail
 
-BASE=/global/cfs/cdirs/m4599/Users/vayyar/grid_qcd
-WORKFLOW=$BASE/grid-lqcd-workflow
+# BASE: the workspace holding data/ and runs/. Default: the folder that holds this repository;
+# set BASE when the repository is a worktree outside the workspace.
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
+REPO=$(cd "$HERE/../../.." && pwd)
+BASE=${BASE:-$(cd "$REPO/.." && pwd)}
 SELF=$(readlink -f "$0")
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -241,7 +245,7 @@ fi
 # LD_LIBRARY_PATH from CRAY_LD_LIBRARY_PATH plus the MPFR lib. Without it the
 # binary dies with libcudart.so.13 / libmpfr.so.4, exit 127.
 # shellcheck source=/dev/null
-source "$WORKFLOW/machines/perlmutter.sh" || die "sourcing $WORKFLOW/machines/perlmutter.sh failed"
+source "$REPO/machines/perlmutter.sh" || die "sourcing $REPO/machines/perlmutter.sh failed"
 set -u
 
 LDD_OUT=$(ldd "$BIN" 2>&1) || die "ldd failed on $BIN: $LDD_OUT"
@@ -837,8 +841,7 @@ ENV_KV=(
   "HASEN_GRID_EXTRA=\"$HASEN_GRID_EXTRA\"" "GRID_MG_ENV=\"$GRID_MG_ENV\"" "GRID_FLAGS=\"${GRID_ARGS[*]}\""
 )
 if [ -n "$LAUNCH_PREFIX" ]; then
-  ENV_KV+=("LAUNCH_PREFIX=\"$LAUNCH_PREFIX\""
-           "NSYS=\"ranks=${NSYS_RANKS:-0} trace=${NSYS_TRACE:-cuda,nvtx} sample=${NSYS_SAMPLE:-none} delay=${NSYS_DELAY:-0} duration=${NSYS_DURATION:-all} out=${NSYS_OUT:-unset}\"")
+  ENV_KV+=("LAUNCH_PREFIX=\"$LAUNCH_PREFIX\"")
 fi
 printf 'ENV TRAJ48_PUREGRID %s\n' "${ENV_KV[*]}" > "$LOG"
 {
