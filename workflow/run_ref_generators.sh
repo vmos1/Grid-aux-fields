@@ -10,7 +10,8 @@
 #   SLURM_JOB_ID=<id> TAG=<tag> bash run_ref_generators.sh run     # run both smokes
 #   SLURM_JOB_ID=<id> TAG=<tag> bash run_ref_generators.sh all
 # Env: TAG (required, a new tag per run), TREE, BUILD, GEN_BIN_DIR, GEN_LATT (default
-#      8.8.8.16), GENS (default "dtxqcd txqcd2p1": which smokes the run phase runs).
+#      8.8.8.16), GENS (default "dtxqcd txqcd2p1": which smokes the run phase runs),
+#      ADD_STRANGE (default 0: the DTXQCD smoke is Nf=2; 1 adds the strange quark).
 # Output: reference/gen/<tag>/{dtxqcd,txqcd2p1}/ with the log and the cfgs/ the
 # generator writes (its checkpoints, aux sidecars, hmc_diagnostics h5 files).
 set -u
@@ -86,7 +87,7 @@ run_gens() {
   # 3-trajectory target of which the first is force-accepted.
   [[ $gens == *" dtxqcd "* ]] && run_one dtxqcd "$GEN_BIN_DIR/gen_dtxqcd_cfgs" \
     LATT="$GEN_LATT" LAMBDA_DTXQCD=10.0 MASS_LIGHT_DTXQCD=-0.245 CSW=1.24930970916466 \
-    STOUT_NSMEAR=1 STOUT_RHO=0.125 ADD_STRANGE=0 AUX_INIT_AUTO=1 RAT_AUTO_HI=1 \
+    STOUT_NSMEAR=1 STOUT_RHO=0.125 ADD_STRANGE="${ADD_STRANGE:-0}" AUX_INIT_AUTO=1 RAT_AUTO_HI=1 \
     DTXQCD_PRECOMPUTE_GPU=1 DTXQCD_LOGDET_S_GPU=1 DTXQCD_LOGDET_GPU=1 \
     DTXQCD_MOOEEINV_CUBLAS=1 DTXQCD_MOOEE_CUBLAS=1 DTXQCD_MOOEE_FWDCACHE=1 \
     DTXQCD_MP_CG=1 DTXQCD_MP_CG_CLEANUP=0 DTXQCD_RATFORCE_GPU=1 \
