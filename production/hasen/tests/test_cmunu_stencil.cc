@@ -1,7 +1,10 @@
-// test_cmunu_stencil.cc  (pure-Grid HMC, item D acceptance test)
+// test_cmunu_stencil.cc  (acceptance test of the clover insertion variants, padded stout
+//                         smearing and maxLocalNorm2)
 //
-// Standalone check of src/clover_force/clover_cmunu.h against the stock clover insertion
-// WilsonCloverHelpers<WilsonImplR>::Cmunu (the 31-Cshift chain) it replaces, before any HMC run.
+// Standalone check of hasen/clover_cmunu.h against the stock clover insertion
+// WilsonCloverHelpers<WilsonImplR>::Cmunu (the 31-Cshift chain) it replaces, of
+// hasen/padded_stout.h against the stock stout smearing, and of Grid's maxLocalNorm2, before any
+// HMC run ("the driver" below: production/hasen/gen_qcd_hasenbusch_tune_compact_schur.cc).
 // Random SU(3) links (scaled by -0.5, the operator's doubled-link normalisation; irrelevant to
 // the algebra) and six random gaussian colour-matrix lambdas, one per unordered pair as the
 // callers build them. For all 12 ordered (mu,nu):
@@ -11,22 +14,29 @@
 //   3. The callers' whole pass, force_mu = - sum_nu f_{mu nu} Cmunu(...), chain vs each variant.
 //   4. STAGE 2 (HASEN_GRID_CLOVER_STENCIL=1): CloverCmunuStencil::ForceMu, the same pass as one
 //      PaddedCell exchange per field + site-local kernels; max |diff| and rel per force_mu.
+//   5. padded_stout.h: PaddedSmearedConfiguration vs the stock
+//      SmearedConfiguration, smeared links and smeared_force of a random force, 1 and 2 levels.
+//   6. Grid's maxLocalNorm2 (a device maximum per outer site) vs a host site-by-site loop.
 // Expect max |diff| = 0 for both stages (bit-identical; stage 2 through its Opaque barriers).
-// PASS needs stage 1 exact, |ref| > 0, no NaN, and stage 2 within 1e-14 relative on every
-// force_mu (the brief's bound if not exact; the line says "(exact)" when max |diff| = 0).
+// PASS needs stage 1 exact, |ref| > 0, no NaN, stage 2 within 1e-14 relative on every force_mu
+// (the bound if not exact; the line says "(exact)" when max |diff| = 0), and checks 5 and 6 as
+// their sections state (5: rel <= 1e-14 and the padded path taken; 6: equal maxima).
 // Timings (s per 12-pair pass, mean of --reps): chain, full miss, full hit, lean miss, lean hit,
 // stage 2 with a link miss and a link hit.
-// Comms measurement for stage 2 (the brief asks for it whatever is decided): one Cshift of a
-// colour-matrix field per direction and sign, vs one PaddedCell Exchange / ExchangePeriodic at
-// depth 1 and 2, and the GeneralLocalStencil table build for the 27-point depth-1 footprint.
+// Comms timing for stage 2 (COMMS lines): one Cshift of a colour-matrix field per direction and
+// sign, vs one PaddedCell Exchange / ExchangePeriodic at depth 1 and 2, and the build time of a
+// GeneralLocalStencil table of 27 entries on the depth-1 padded grid (all 27 are the zero shift:
+// it times a table of that size, not the 27-point neighbour footprint). Timings only, apart from
+// one check that PASS needs: Extract of the exchanged padded field gives the field back exactly.
 //
-// Usage (inside an allocation, 4 GPUs, one rank per GPU; run_test_grid_mg.sh with BIN= works):
-//   test_cmunu --grid 16.16.16.48 --mpi 1.1.2.2 [--reps 3]
+// Usage (4 GPUs, one rank per GPU):
+//   test_cmunu_stencil --grid 16.16.16.48 --mpi 1.1.2.2 [--reps 3]
 
 #include <Grid/Grid.h>
 
-#include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>  // build_test_fused_clover.sh checks this header
+#include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
 #include <Grid/qcd/action/pseudofermion/hasen/clover_cmunu.h>
+#include <Grid/qcd/action/pseudofermion/hasen/padded_stout.h>
 
 #include <cmath>
 #include <iomanip>
@@ -65,11 +75,57 @@ double max_abs_diff(const GLF &a, const GLF &b)
   return m;
 }
 
+// The global maximum of the site norm2 by a host loop over every local site: the reference
+// for Grid's maxLocalNorm2.
+template <class vobj>
+double host_max_local_norm2(const Lattice<vobj> &arg)
+{
+  typedef typename vobj::tensor_reduced vscalar;
+  typedef typename vscalar::scalar_object scalar;
+  Lattice<vscalar> inner = localNorm2(arg);
+  GridBase *grid = arg.Grid();
+  RealD max = 0.0;
+  {
+    autoView(inner_v, inner, CpuRead);
+    for (int l = 0; l < grid->lSites(); l++) {
+      Coordinate coor;
+      scalar val;
+      grid->LocalIndexToLocalCoor(l, coor);
+      peekLocalSite(val, inner_v, coor);
+      const RealD r = real(TensorRemove(val));
+      if ((l == 0) || (r > max)) max = r;
+    }
+  }
+  grid->GlobalMax(max);
+  return max;
+}
+
 double rel_diff(const GLF &a, const GLF &ref)
 {
   GLF d(ref.Grid());
   d = a - ref;
   return std::sqrt(norm2(d) / norm2(ref));
+}
+
+// max |real word| of a - b over all sites, global; and |a - b| / |b|. Any field type.
+template <class F>
+void field_diff(const F &a, const F &ref, double &maxabs, double &rel)
+{
+  F d(ref.Grid());
+  d = a - ref;
+  double m = 0.0;
+  {
+    autoView(v, d, CpuRead);
+    typedef typename F::scalar_type S;
+    typedef typename S::value_type R;
+    const R *p = (const R *)&v[0];
+    const size_t n = (size_t)d.Grid()->oSites() * sizeof(typename F::vector_object) / sizeof(R);
+    for (size_t i = 0; i < n; ++i) m = std::max(m, (double)std::fabs(p[i]));
+  }
+  d.Grid()->GlobalMax(m);
+  maxabs = m;
+  const double nr = norm2(ref);
+  rel = nr > 0 ? std::sqrt(norm2(d) / nr) : std::sqrt(norm2(d));
 }
 
 const int sigma_idx[4][4] = {{-1, 0, 1, 2}, {0, -1, 3, 4}, {1, 3, -1, 5}, {2, 4, 5, -1}};
@@ -101,7 +157,7 @@ int main(int argc, char **argv)
     const Coordinate mpi = GridDefaultMpi();
     GridCartesian Grid_(latt, GridDefaultSimd(Nd, vComplex::Nsimd()), mpi);
     const bool boss = Grid_.IsBoss();
-    if (boss) std::cout << "RUN test_cmunu latt " << latt << " mpi " << mpi << " reps " << reps << std::endl;
+    if (boss) std::cout << "RUN test_cmunu_stencil latt " << latt << " mpi " << mpi << " reps " << reps << std::endl;
 
     GridParallelRNG pRNG(&Grid_);
     pRNG.SeedFixedIntegers(std::vector<int>({27, 18, 28, 18}));
@@ -256,6 +312,7 @@ int main(int argc, char **argv)
                     << " Exchange_ms=" << t_ex / 1e3 << " ExchangePeriodic_ms=" << t_exp / 1e3
                     << " extract_roundtrip_max_abs_diff=" << ex_ok << std::endl;
         if (depth == 1) {
+          // 27 copies of the zero shift: the table build time for 27 entries (file header).
           std::vector<Coordinate> shifts;
           for (int i = 0; i < 27; i++) shifts.push_back(Coordinate(Nd, 0));
           t0 = usecond();
@@ -264,6 +321,88 @@ int main(int argc, char **argv)
           if (boss) std::cout << "COMMS GeneralLocalStencil 27 points depth 1 build_ms=" << t_st << std::endl;
         }
       }
+    }
+
+    // ---- 5. padded stout smearing and pullback (HASEN_GRID_PADDED_SMEAR=1, padded_stout.h) ----
+    // The stock SmearedConfiguration and PaddedSmearedConfiguration on the same thin links: the
+    // smeared links after set_Field, and smeared_force of one random force field. 1 level (the
+    // driver's STOUT_NSMEAR) and 2 levels (the AnalyticSmearedForce chain through a smeared
+    // level). Expect max |diff| = 0; PASS needs rel <= 1e-14 on both, and the fast path taken.
+    for (int nsmear = 1; nsmear <= 2; nsmear++) {
+      Smear_Stout<PeriodicGimplR> Stout(0.125);
+      SmearedConfiguration<PeriodicGimplR> SmStock(&Grid_, nsmear, Stout);
+      PaddedSmearedConfiguration<PeriodicGimplR> SmPad(&Grid_, nsmear, Stout);
+      if (!SmPad.Fast()) pass = false;
+      SmStock.set_Field(Umu);
+      SmPad.set_Field(Umu);
+      double mad_s, rel_s, mad_f, rel_f;
+      field_diff(SmPad.get_SmearedU(), SmStock.get_SmearedU(), mad_s, rel_s);
+      LatticeGaugeField F(&Grid_), F1(&Grid_), F2(&Grid_);
+      gaussian(pRNG, F);
+      F1 = F;
+      F2 = F;
+      SmStock.smeared_force(F1);
+      SmPad.smeared_force(F2);
+      field_diff(F2, F1, mad_f, rel_f);
+      if (!std::isfinite(rel_s) || !std::isfinite(rel_f) || rel_s > 1e-14 || rel_f > 1e-14) pass = false;
+      // timings (mean of reps): set_Field = one smearing, smeared_force = one pullback
+      double t_ss = 0, t_sp = 0, t_fs = 0, t_fp = 0;
+      for (int r = 0; r < reps; r++) {
+        accelerator_barrier();
+        t0 = usecond();
+        SmStock.set_Field(Umu);
+        accelerator_barrier();
+        t_ss += usecond() - t0;
+        t0 = usecond();
+        SmPad.set_Field(Umu);
+        accelerator_barrier();
+        t_sp += usecond() - t0;
+        F1 = F;
+        F2 = F;
+        accelerator_barrier();
+        t0 = usecond();
+        SmStock.smeared_force(F1);
+        accelerator_barrier();
+        t_fs += usecond() - t0;
+        t0 = usecond();
+        SmPad.smeared_force(F2);
+        accelerator_barrier();
+        t_fp += usecond() - t0;
+      }
+      double mad_f2, rel_f2;
+      field_diff(F2, F1, mad_f2, rel_f2);
+      if (mad_f2 != mad_f) pass = false;  // deterministic: the repeat equals the first call
+      if (boss)
+        std::cout << "STOUT nsmear=" << nsmear << " smeared_links max_abs_diff=" << mad_s << " rel=" << rel_s
+                  << (mad_s == 0.0 ? " (exact)" : "") << " pullback max_abs_diff=" << mad_f << " rel=" << rel_f
+                  << (mad_f == 0.0 ? " (exact)" : "") << " t_smear_stock_s=" << t_ss / 1e6 / reps
+                  << " t_smear_padded_s=" << t_sp / 1e6 / reps << " t_pullback_stock_s=" << t_fs / 1e6 / reps
+                  << " t_pullback_padded_s=" << t_fp / 1e6 / reps << std::endl;
+    }
+
+    // ---- 6. maxLocalNorm2 (device maximum per outer site) vs a host site-by-site loop ----
+    {
+      LatticeGaugeField F(&Grid_);
+      gaussian(pRNG, F);
+      const double a = host_max_local_norm2(F), b = maxLocalNorm2(F);
+      const double c = host_max_local_norm2(lambda[0]), d = maxLocalNorm2(lambda[0]);
+      if (!(a == b) || !(c == d) || !(a > 0)) pass = false;
+      double t_up = 0, t_dev = 0;
+      for (int r = 0; r < reps; r++) {
+        t0 = usecond();
+        volatile double x = host_max_local_norm2(F);
+        t_up += usecond() - t0;
+        t0 = usecond();
+        volatile double y = maxLocalNorm2(F);
+        t_dev += usecond() - t0;
+        (void)x;
+        (void)y;
+      }
+      if (boss)
+        std::cout << std::setprecision(17) << "MAXNORM gauge host=" << a << " device=" << b
+                  << " link host=" << c << " device=" << d << ((a == b && c == d) ? " (exact)" : " BAD")
+                  << std::scientific << std::setprecision(6) << " t_host_s=" << t_up / 1e6 / reps
+                  << " t_device_s=" << t_dev / 1e6 / reps << std::endl;
     }
 
     if (boss) std::cout << "TEST RESULT: " << (pass ? "PASS" : "FAIL") << std::endl;

@@ -24,6 +24,41 @@ Author: Christoph Lehner <christoph@lhnr.de>
 
 #include <Grid/Grid_Eigen_Dense.h>
 
+NAMESPACE_BEGIN(Grid);
+//////////////////////////////////////////////////////////////////////////////
+// Persistent device scratch for the reductions.
+//
+// A reduction stages its per-site partials (inner products, norms) in one
+// device buffer and the block sums of the device tree in another.  Made per
+// call, each would be a device allocation and free; in a multigrid solve,
+// where fields of several sizes are live (the levels), the allocation cache
+// misses, and they become cudaMalloc/cudaFree pairs, hundreds per solve, each
+// free a device-wide wait.  Every reduction is complete when it returns
+// (device wait, then the device-to-host copy of its result), so consecutive
+// reductions can share the memory: one buffer per role, grown to the largest
+// request and kept.  It holds the largest per-call temporary so far, which a
+// per-call allocation would need anyway: the peak is unchanged.  Roles:
+// Sites (per-site partials), Sites2 (a second per-site array, as in
+// innerProductNorm) and Blocks (the block sums of the device tree).  Host
+// code, one reduction at a time, as Grid's reductions are.
+//////////////////////////////////////////////////////////////////////////////
+enum { ReductionScratchSites=0, ReductionScratchSites2=1, ReductionScratchBlocks=2, ReductionScratchRoles=3 };
+inline void *ReductionScratchBytes(int role, uint64_t bytes)
+{
+  static deviceVector<unsigned char> buf[ReductionScratchRoles];
+  GRID_ASSERT( (role>=0) && (role<ReductionScratchRoles) );
+  if ( bytes == 0 ) bytes = 1;
+  if ( buf[role].size() < bytes ) {
+    deviceVector<unsigned char>().swap(buf[role]);   // free the old one first
+    buf[role].resize(bytes);
+  }
+  return (void *)&buf[role][0];
+}
+template<class T> inline T *ReductionScratch(int role, uint64_t n)
+{
+  return (T *)ReductionScratchBytes(role, n*sizeof(T));
+}
+NAMESPACE_END(Grid);
 
 #if defined(GRID_CUDA)||defined(GRID_HIP)
 #include <Grid/lattice/Lattice_reduction_gpu.h>
@@ -226,27 +261,42 @@ inline auto norm2(const LatticeTrinaryExpression<Op,T1,T2,T3> & expr)      ->Rea
 
 
 //The global maximum of the site norm2
+//
+// The maximum over the SIMD lanes of each outer site is taken on the device, then the maximum
+// of those oSites values on the host, then GlobalMax: one value per outer site crosses to the
+// host instead of the whole norm field, and there is no per-site coordinate arithmetic. A
+// maximum does not depend on the order of comparison, so for finite norms the result is the
+// same as a site-by-site loop. The two buffers persist, grown to the largest field seen.
 template<class vobj> inline RealD maxLocalNorm2(const Lattice<vobj> &arg)
 {
   typedef typename vobj::tensor_reduced vscalar;  //iScalar<iScalar<.... <vPODtype> > >
-  typedef typename vscalar::scalar_object  scalar;   //iScalar<iScalar<.... <PODtype> > >
 
   Lattice<vscalar> inner = localNorm2(arg);
 
-  auto grid = arg.Grid();
+  GridBase *grid = arg.Grid();
+  const uint64_t osites = grid->oSites();
+  const int Nsimd = vscalar::Nsimd();
 
-  RealD max;
-  for(int l=0;l<grid->lSites();l++){
-    Coordinate coor;
-    scalar val;
-    RealD r;
-    grid->LocalIndexToLocalCoor(l,coor);
-    peekLocalSite(val,inner,coor);
-    r=real(TensorRemove(val));
-    if( (l==0) || (r>max)){
-      max=r;
-    }
+  static deviceVector<RealD> dmax;
+  static std::vector<RealD> hmax;
+  if (dmax.size() < osites) dmax.resize(osites);
+  if (hmax.size() < osites) hmax.resize(osites);
+  RealD *dmax_p = &dmax[0];
+  {
+    autoView(inner_v, inner, AcceleratorRead);
+    accelerator_for(ss, osites, 1, {
+      RealD m = 0.0;
+      for (int l = 0; l < Nsimd; l++) {
+        const RealD r = real(TensorRemove(extractLane(l, inner_v[ss])));
+        if ((l == 0) || (r > m)) m = r;
+      }
+      dmax_p[ss] = m;
+    });
   }
+  acceleratorCopyFromDevice(dmax_p, &hmax[0], osites * sizeof(RealD));
+  RealD max = 0.0;
+  for (uint64_t ss = 0; ss < osites; ss++)
+    if ((ss == 0) || (hmax[ss] > max)) max = hmax[ss];
   grid->GlobalMax(max);
   return max;
 }
@@ -265,19 +315,21 @@ inline ComplexD rankInnerProduct(const Lattice<vobj> &left,const Lattice<vobj> &
   
   // Might make all code paths go this way.
   typedef decltype(innerProduct(vobj(),vobj())) inner_t;
-  deviceVector<inner_t> inner_tmp(sites);
-  auto inner_tmp_v = &inner_tmp[0];
-    
+  // Persistent scratch (ReductionScratch), and no wait between the per-site
+  // kernel and the device sum, which runs on the same stream and waits itself.
+  auto inner_tmp_v = ReductionScratch<inner_t>(ReductionScratchSites,sites);
+
   {
     autoView( left_v , left, AcceleratorRead);
     autoView( right_v,right, AcceleratorRead);
 
     // GPU - SIMT lane compliance...
-    accelerator_for( ss, sites, nsimd,{
+    accelerator_forNB( ss, sites, nsimd,{
 	auto x_l = left_v(ss);
 	auto y_l = right_v(ss);
 	coalescedWrite(inner_tmp_v[ss],innerProduct(x_l,y_l));
     });
+    acceleratorFenceComputeStream();
   }
   // This is in single precision and fails some tests
   auto anrm = sumD(inner_tmp_v,sites);  
@@ -366,15 +418,15 @@ axpby_norm_fast(Lattice<vobj> &z,sobj a,sobj b,const Lattice<vobj> &x,const Latt
   autoView( y_v, y, AcceleratorRead);
   autoView( z_v, z, AcceleratorWrite);
   typedef decltype(innerProduct(x_v[0],y_v[0])) inner_t;
-  deviceVector<inner_t> inner_tmp;
-  inner_tmp.resize(sites);
-  auto inner_tmp_v = &inner_tmp[0];
+  // Persistent scratch; the device sum below waits for the kernel (as rankInnerProduct).
+  auto inner_tmp_v = ReductionScratch<inner_t>(ReductionScratchSites,sites);
 
-  accelerator_for( ss, sites, nsimd,{
+  accelerator_forNB( ss, sites, nsimd,{
       auto tmp = a*x_v(ss)+b*y_v(ss);
       coalescedWrite(inner_tmp_v[ss],innerProduct(tmp,tmp));
       coalescedWrite(z_v[ss],tmp);
   });
+  acceleratorFenceComputeStream();
   bool ok;
   nrm = real(TensorRemove(sumD(inner_tmp_v,sites)));
   ok = FlightRecorder::NormLog(real(nrm));
@@ -401,18 +453,18 @@ innerProductNorm(ComplexD& ip, RealD &nrm, const Lattice<vobj> &left,const Latti
   // GPU
   typedef decltype(innerProductD(vobj(),vobj())) inner_t;
   typedef decltype(innerProductD(vobj(),vobj())) norm_t;
-  deviceVector<inner_t> inner_tmp(sites);
-  deviceVector<norm_t>  norm_tmp(sites);
-  auto inner_tmp_v = &inner_tmp[0];
-  auto norm_tmp_v = &norm_tmp[0];
+  // Persistent scratch, two per-site arrays; the device sums below wait.
+  auto inner_tmp_v = ReductionScratch<inner_t>(ReductionScratchSites ,sites);
+  auto norm_tmp_v  = ReductionScratch<norm_t> (ReductionScratchSites2,sites);
   {
     autoView(left_v,left, AcceleratorRead);
     autoView(right_v,right,AcceleratorRead);
-    accelerator_for( ss, sites, 1,{
+    accelerator_forNB( ss, sites, 1,{
 	auto left_tmp = left_v[ss];
 	inner_tmp_v[ss]=innerProductD(left_tmp,right_v[ss]);
         norm_tmp_v [ss]=innerProductD(left_tmp,left_tmp);
       });
+    acceleratorFenceComputeStream();
   }
 
   tmp[0] = TensorRemove(sum(inner_tmp_v,sites));
@@ -791,6 +843,219 @@ static void sliceInnerProductMatrix(  Eigen::MatrixXcd &mat, const Lattice<vobj>
     }
   }
   delete SliceGrid;
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// Batched linear algebra for Krylov orthogonalisation (GCR history windows).
+//
+//   innerProductMulti(out,left,right):  out[j] = <left[j],right> for all j in
+//        ONE kernel (right read once), ONE device reduction / sync (the per-site
+//        partials are an iVector over the batch) and ONE GlobalSumVector.
+//   axpyMulti(z,b,x):                   z = z + sum_j b[j] x[j] in ONE pass.
+//   axpyMultiNorm(z,b,x):               same, returning global |z|^2 from the
+//        same pass (one reduction, one GlobalSum).
+//
+// The batch width is a template parameter chosen at runtime from {2,4,8,16}
+// so a short window (mmax=2 smoother) does not pay for 16 partial lanes;
+// windows longer than 16 are processed in chunks of 16, one reduction each.
+// Same code path for every Lattice<vobj>: fine fermion fields and coarse
+// multi-RHS fields (nrhs folded into the grid) alike.
+/////////////////////////////////////////////////////////////////////////////
+// The batch of views and coefficients is passed to the kernel BY VALUE as
+// lambda-captured kernel arguments (a ViewPack), so there is no per-call
+// deviceVector allocation and no synchronous host->device memcpy of pointer
+// tables: the only sync points are the reductions themselves.
+// LatticeView has no default constructor, so the pack holds raw aligned
+// storage and views are copied in bytewise (as basisRotateJ does through
+// acceleratorPut); the struct is trivially copyable as a kernel argument.
+template<class View,int B>
+struct ViewPack {
+  alignas(View) unsigned char raw[B*sizeof(View)];
+  ComplexD b[B];
+  accelerator_inline const View & v(int j) const { return reinterpret_cast<const View *>(raw)[j]; }
+  void set(int j,const View &view){ memcpy(raw+j*sizeof(View),&view,sizeof(View)); }
+};
+
+template<int B,class vobj>
+void rankInnerProductMultiChunk(ComplexD *out,int m,
+				const std::vector<const Lattice<vobj>*> &left,
+				const Lattice<vobj> &right)
+{
+  typedef decltype(innerProductD(vobj(),vobj())) inner_t;
+  typedef iVector<inner_t,B> batch_t;
+  typedef decltype(right.View(AcceleratorRead)) View;
+
+  GRID_ASSERT(m>=1 && m<=B);
+  GridBase *grid = right.Grid();
+  const uint64_t sites = grid->oSites();
+
+  std::vector<View> h_v; h_v.reserve(m);
+  ViewPack<View,B> pack;
+  for(int j=0;j<m;j++){
+    conformable(*left[j],right);
+    h_v.push_back(left[j]->View(AcceleratorRead));
+    pack.set(j,h_v[j]);
+  }
+  for(int j=m;j<B;j++) pack.set(j,h_v[0]);   // valid but unused lanes
+
+  // Persistent scratch (ReductionScratch); the device sum below waits for the kernel.
+  batch_t *partial_v = ReductionScratch<batch_t>(ReductionScratchSites,sites);
+  {
+    autoView(right_v,right,AcceleratorRead);
+    accelerator_forNB(ss,sites,1,{
+	auto r = right_v[ss];
+	batch_t acc;
+	for(int j=0;j<B;j++){
+	  if ( j<m ) acc._internal[j] = innerProductD(pack.v(j)[ss],r);
+	  else       zeroit(acc._internal[j]);
+	}
+	partial_v[ss] = acc;
+    });
+    acceleratorFenceComputeStream();
+  }
+  for(int j=0;j<m;j++) h_v[j].ViewClose();
+
+  auto res = sum(partial_v,sites);   // one reduction for the whole batch
+  for(int j=0;j<m;j++) out[j] = TensorRemove(res._internal[j]);
+}
+
+template<class vobj>
+void rankInnerProductMulti(std::vector<ComplexD> &out,
+			   const std::vector<const Lattice<vobj>*> &left,
+			   const Lattice<vobj> &right)
+{
+  int m = left.size();
+  out.resize(m);
+  for(int j0=0;j0<m;j0+=16){
+    int mm = std::min(16,m-j0);
+    std::vector<const Lattice<vobj>*> sub(left.begin()+j0,left.begin()+j0+mm);
+    if      ( mm<=2 ) rankInnerProductMultiChunk<2> (&out[j0],mm,sub,right);
+    else if ( mm<=4 ) rankInnerProductMultiChunk<4> (&out[j0],mm,sub,right);
+    else if ( mm<=8 ) rankInnerProductMultiChunk<8> (&out[j0],mm,sub,right);
+    else              rankInnerProductMultiChunk<16>(&out[j0],mm,sub,right);
+  }
+}
+
+template<class vobj>
+void innerProductMulti(std::vector<ComplexD> &out,
+		       const std::vector<const Lattice<vobj>*> &left,
+		       const Lattice<vobj> &right)
+{
+  rankInnerProductMulti(out,left,right);
+  if ( out.size() ) right.Grid()->GlobalSumVector(&out[0],(int)out.size());
+}
+
+// z = z + sum_{j<m} b[j] x[j] for one chunk of at most B vectors; if do_norm,
+// also writes per-site |z|^2 into inner_tmp_v.
+template<int B,class vobj>
+void axpyMultiChunk(Lattice<vobj> &z,const ComplexD *b,
+		    const std::vector<const Lattice<vobj>*> &x,int m,
+		    int do_norm,
+                    decltype(innerProduct(vobj(),vobj())) *inner_tmp_v,
+                    const Lattice<vobj> *from=nullptr)
+{
+  typedef decltype(z.View(AcceleratorRead)) View;
+  GRID_ASSERT(m>=1 && m<=B);
+  GridBase *grid = z.Grid();
+  const uint64_t nsimd = grid->Nsimd();
+  const uint64_t sites = grid->oSites();
+
+  std::vector<View> h_v; h_v.reserve(m);
+  ViewPack<View,B> pack;
+  for(int j=0;j<m;j++){
+    conformable(*x[j],z);
+    GRID_ASSERT(x[j]!=&z);            // window must not alias the accumulator
+    h_v.push_back(x[j]->View(AcceleratorRead));
+    pack.set(j,h_v[j]);
+    pack.b[j] = b[j];
+  }
+  for(int j=m;j<B;j++){ pack.set(j,h_v[0]); pack.b[j] = ComplexD(0.0); }
+
+  if ( from == nullptr ) {
+    autoView(z_v,z,AcceleratorWrite);
+    accelerator_for(ss,sites,nsimd,{
+        auto acc = coalescedRead(z_v[ss]);
+        for(int j=0;j<B;j++) if ( j<m ) acc = acc + pack.b[j]*coalescedRead(pack.v(j)[ss]);
+        coalescedWrite(z_v[ss],acc);
+        if ( do_norm ) coalescedWrite(inner_tmp_v[ss],innerProduct(acc,acc));
+    });
+  } else {
+    // z = from + sum_j b[j] x[j].  The accumulator is seeded from another field,
+    // so z is written without being read and the caller needs no copy into it.
+    conformable(*from,z);
+    GRID_ASSERT(from!=&z);
+    const Lattice<vobj> &y = *from;   // named: autoView is a macro, *p.View() misparses
+    autoView(y_v,y,AcceleratorRead);
+    autoView(z_v,z,AcceleratorWriteDiscard);
+    accelerator_for(ss,sites,nsimd,{
+        auto acc = coalescedRead(y_v[ss]);
+        for(int j=0;j<B;j++) if ( j<m ) acc = acc + pack.b[j]*coalescedRead(pack.v(j)[ss]);
+        coalescedWrite(z_v[ss],acc);
+        if ( do_norm ) coalescedWrite(inner_tmp_v[ss],innerProduct(acc,acc));
+    });
+  }
+  for(int j=0;j<m;j++) h_v[j].ViewClose();
+}
+
+// z = z + sum_j b[j] x[j];  if do_norm, returns global |z|^2 from the same
+// (last) pass.  Chunks of 16 for windows longer than 16.
+template<class vobj>
+RealD axpyMultiNormImpl(Lattice<vobj> &z,const std::vector<ComplexD> &b,
+                        const std::vector<const Lattice<vobj>*> &x,int do_norm,
+                        const Lattice<vobj> *from=nullptr)
+{
+  typedef decltype(innerProduct(vobj(),vobj())) inner_t;
+  int m = x.size();
+  GRID_ASSERT((int)b.size()>=m);
+  GridBase *grid = z.Grid();
+  const uint64_t sites = grid->oSites();
+
+  // Persistent scratch (ReductionScratch), as the other reductions.
+  inner_t *inner_tmp_v = ReductionScratch<inner_t>(ReductionScratchSites, do_norm ? sites : 1);
+
+  if ( m==0 ) {
+    if ( from ) z = *from;
+    if ( do_norm ) return norm2(z);
+    return 0.0;
+  }
+  for(int j0=0;j0<m;j0+=16){
+    int mm   = std::min(16,m-j0);
+    int last = (j0+mm>=m);
+    std::vector<const Lattice<vobj>*> sub(x.begin()+j0,x.begin()+j0+mm);
+    int dn = do_norm && last;
+    // Only the first chunk is seeded from `from`; later chunks accumulate into z.
+    const Lattice<vobj> *f = (j0==0) ? from : nullptr;
+    if      ( mm<=2 ) axpyMultiChunk<2> (z,&b[j0],sub,mm,dn,inner_tmp_v,f);
+    else if ( mm<=4 ) axpyMultiChunk<4> (z,&b[j0],sub,mm,dn,inner_tmp_v,f);
+    else if ( mm<=8 ) axpyMultiChunk<8> (z,&b[j0],sub,mm,dn,inner_tmp_v,f);
+    else              axpyMultiChunk<16>(z,&b[j0],sub,mm,dn,inner_tmp_v,f);
+  }
+
+  RealD nrm = 0.0;
+  if ( do_norm ) {
+    nrm = real(TensorRemove(sumD(inner_tmp_v,sites)));
+    grid->GlobalSum(nrm);
+  }
+  return nrm;
+}
+template<class vobj>
+void axpyMulti(Lattice<vobj> &z,const std::vector<ComplexD> &b,const std::vector<const Lattice<vobj>*> &x)
+{
+  axpyMultiNormImpl(z,b,x,0);
+}
+// z = y + sum_j b[j] x[j].  Same single pass as axpyMulti, but the accumulator
+// starts from y, so a caller whose z would otherwise have to be primed with a
+// copy of y does not make that copy.
+template<class vobj>
+void axpyMultiFrom(Lattice<vobj> &z,const Lattice<vobj> &y,
+                   const std::vector<ComplexD> &b,const std::vector<const Lattice<vobj>*> &x)
+{
+  axpyMultiNormImpl(z,b,x,0,&y);
+}
+template<class vobj>
+RealD axpyMultiNorm(Lattice<vobj> &z,const std::vector<ComplexD> &b,const std::vector<const Lattice<vobj>*> &x)
+{
+  return axpyMultiNormImpl(z,b,x,1);
 }
 
 NAMESPACE_END(Grid);

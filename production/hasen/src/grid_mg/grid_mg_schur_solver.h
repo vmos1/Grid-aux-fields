@@ -1,4 +1,4 @@
-// grid_mg_schur_solver.h  (pure-Grid HMC, M2: the `best2` multigrid as a rung solver)
+// grid_mg_schur_solver.h  (the rung solver on the fp32 three-level multigrid)
 //
 // GridMGSchurSolver: one per MG rung. Fills both the DerivativeSolver and the ActionSolver slot
 // of a TwoFlavourSchurCloverRatioAction (through TwoFlavourSchurCloverRatioActionRungSolver),
@@ -7,22 +7,23 @@
 //
 //     sol = (Mpc^dag Mpc)^-1 src
 //
-// carrying the Odd checkerboard. Realised, as the QUDA hybrid does, by two Mpc solves through
-// gamma5-hermiticity (Mpc^dag = g5 Mpc g5 on a half lattice, so no zero-padding):
+// carrying the Odd checkerboard. Realised by two Mpc solves through gamma5-hermiticity
+// (Mpc^dag = g5 Mpc g5 on a half lattice, so no zero-padding):
 //
 //     y = g5 Mpc^-1 (g5 src),   sol = Mpc^-1 y.
 //
-// Each Mpc solve is a FRESH fp64 ProbeMG::FlexibleGCR on the action's own linop from a zero
-// guess, preconditioned by the shared GridMGHierarchy (fp32). Correctness therefore never
-// depends on the hierarchy's age: the multigrid only preconditions. After each solve one extra
-// linop.Op gives the true relative residual |Mpc x - b| / |b|, which is logged and drives the
-// two rebuild tiers:
-//   soft  outer iterations >= threshold_count  => H.NotePendingRebuild() (next SetGauge)
+// Each Mpc solve is a FRESH fp64 MrhsPGCRNonHermitian (Grid's class) on the action's own linop
+// from a zero guess, preconditioned by the shared GridMGHierarchy's fp32 chain on the dense or
+// GCR coarsest level, as this solver was built (GridMGLevels::OuterSolve). Correctness
+// therefore never depends on the hierarchy's age: the multigrid only preconditions. After each
+// solve one extra linop.Op gives the true relative residual |Mpc x - b| / |b|, which is logged
+// and drives the two rebuild tiers:
+//   soft  outer iterations >= threshold_count  => H.NotePendingRebuild() (next SetGauge; the
+//         action is GRID_MG_SOFT_ACTION, a warm refresh by default, see grid_mg_hierarchy.h)
 //   hard  true residual > rsd_tol_factor * tol  => H.ForceRebuildNow(), re-solve once,
-//         GRID_ASSERT if still above the factor.
-// Spec: __docs/2026_09_29_pure_grid_m2_mg_solver_design.md §1 and §2 item 6.
+//         GRID_ASSERT if still above the factor (always a cold rebuild).
 //
-// M3: the same class also fills a rung's HeatbathSolver slot (HASEN_GRID_MG_HEATBATH_RUNGS):
+// The same class also fills a rung's HeatbathSolver slot (HASEN_GRID_MG_HEATBATH_RUNGS):
 // refresh() calls it with linop = Vpc = SchurDifferentiableOperator(NumOp), the rung's HEAVIER
 // mass ladder[k+1], and the contract is the same (Vpc^dag Vpc)^-1 on Odd; the outer GCR runs on
 // that linop, so only the preconditioner is at the donor mass. Built non-donor at cg_tol_act
@@ -46,7 +47,7 @@ class GridMGSchurSolver : public RungSolverBase {
   using OperatorFunction<LatticeFermion>::operator();
 
   struct SolveStats {
-    int iterations = 0;       // outer FlexibleGCR steps (all restart cycles)
+    int iterations = 0;       // outer PGCR steps (all restart cycles)
     RealD true_residual = 0;  // |linop.Op(x) - b| / |b|, fp64
     double seconds = 0.0;     // solve + residual check (+ a hard-tier rebuild and re-solve)
     bool rebuilt = false;     // the hard tier fired on this solve
@@ -54,8 +55,11 @@ class GridMGSchurSolver : public RungSolverBase {
 
   // donor: this rung's SetGauge forwards to the hierarchy. Sharing rungs pass false: within a
   // force evaluation the gauge is the same object, so the donor's import is exact for them too.
-  GridMGSchurSolver(GridMGHierarchy &H, RealD tol, int cb, std::string name, bool donor)
-      : H_(H), tol_(tol), cb_(cb), name_(std::move(name)), donor_(donor)
+  // dense: precondition with the chain on the exact dense coarsest-level solve, else with the
+  // one on the GCR coarsest level; the hierarchy must carry that chain.
+  GridMGSchurSolver(GridMGHierarchy &H, RealD tol, int cb, std::string name, bool donor,
+                    bool dense = false)
+      : H_(H), tol_(tol), cb_(cb), name_(std::move(name)), donor_(donor), dense_(dense)
   {
     GRID_ASSERT(cb_ == Even || cb_ == Odd);
     if (H_.Checkerboard() != cb_) {
@@ -64,9 +68,15 @@ class GridMGSchurSolver : public RungSolverBase {
       GRID_ASSERT(0);
     }
     GRID_ASSERT(tol_ > 0.0);
+    if (!H_.HasBottom(CoarsestLevel())) {
+      std::cout << GridLogError << Tag() << (dense_ ? "dense" : "GCR")
+                << " coarsest level asked for, but the hierarchy was built without it"
+                << std::endl;
+      GRID_ASSERT(0);
+    }
   }
 
-  // M3, the MG heatbath (HASEN_GRID_MG_HEATBATH_RUNGS): a NON-donor solver whose solve can run
+  // The MG heatbath (HASEN_GRID_MG_HEATBATH_RUNGS): a NON-donor solver whose solve can run
   // before the donor's SetGauge of the same gauge field. The heatbath of a sharing rung is one:
   // with HASEN_STRANGE_RUNGS putting the donor on the strange level and the sharer on light,
   // Integrator::refresh (levels in order) refreshes the sharer first, and at the first
@@ -82,6 +92,15 @@ class GridMGSchurSolver : public RungSolverBase {
 
   void SetGauge(const LatticeGaugeField &U) override
   {
+    if (H_.Params().diag_hmc) {
+      // Every rung solver's SetGauge, donor or not: the field its action will solve on.
+      diag_fpU_ = GaugeTraceFingerprint(U);
+      const RealD plaq = WilsonLoops<PeriodicGimplR>::avgPlaquette(U);
+      if (U.Grid()->IsBoss())
+        std::cout << GridLogMessage << Tag() << "MGDIAG setgauge donor " << donor_
+                  << " import_if_stale " << import_if_stale_ << " gen before " << H_.Generation()
+                  << " plaqU " << plaq << " fpU " << GridMGDiagFp(diag_fpU_) << std::endl;
+    }
     if (donor_) {
       H_.SetGauge(U);
     } else if (import_if_stale_) {
@@ -103,8 +122,10 @@ class GridMGSchurSolver : public RungSolverBase {
                 << ", solver built for " << cb_ << std::endl;
       GRID_ASSERT(0);
     }
-    if (!H_.Built() || H_.NeedsBuild()) H_.Build();
+    const int actions0 = H_.Actions();
+    H_.Prepare();  // the setup action due, if any (a build when none exists yet)
     ++calls_;
+    if (H_.Params().diag_hmc) DiagSolve(linop, H_.Actions() != actions0);
 
     Gamma G5(Gamma::Algebra::Gamma5);
     GridBase *grid = src.Grid();
@@ -141,27 +162,49 @@ class GridMGSchurSolver : public RungSolverBase {
 
  private:
   std::string Tag() const { return "[GridMG " + name_ + "] "; }
+  // GRID_MG_DIAG_HMC: before the solves of this call, whether the hierarchy's fp32 operator holds
+  // the field this solver was given (its last SetGauge) and still its own links and shared
+  // fields, and the level-1 Galerkin defect against that operator (own) and, for the donor
+  // (same mass as the hierarchy), against this solve's fp64 operator, with the fine operators'
+  // mismatch. Collective: every rank computes, the boss prints.
+  void DiagSolve(LinearOperatorBase<LatticeFermion> &linop, bool acted)
+  {
+    const bool same = !diag_fpU_.empty() && diag_fpU_ == H_.DiagImportFpU();
+    const bool intact = H_.DiagLinksIntact();
+    const bool shared = H_.DiagSharedCurrent();
+    const RealD g_own = H_.Levels().CertifyLevel1();
+    std::vector<RealD> vs = {-1.0, -1.0};
+    std::vector<RealD> nn;
+    if (donor_) {
+      vs = H_.Levels().DiagVsOperatorD(linop);
+      nn = H_.DiagNearNull();
+    }
+    if (nn.size() != 4) nn.assign(4, -1.0);
+    if (H_.IsBoss())
+      std::cout << GridLogMessage << Tag() << "MGDIAG solve call " << calls_ << " gen "
+                << H_.Generation() << " action_this_call " << (acted ? GridMGParams::ActionName(H_.LastAction()) : "none")
+                << " | opF holds import of gen " << H_.DiagImportGen() << ", the field of this solver's SetGauge "
+                << (diag_fpU_.empty() ? "unknown" : (same ? "yes" : "NO")) << ", links_intact " << intact
+                << ", shared_current " << shared << " | galerkin_own " << g_own
+                << " galerkin_vs_solver " << vs[0] << " fine_mismatch " << vs[1]
+                << " | nearnull fine " << nn[0] << " coarse " << nn[1] << " galerkin " << nn[2]
+                << " lowdefect " << nn[3] << std::endl;
+  }
+  GridMGHierarchy::Bottom CoarsestLevel() const
+  {
+    return dense_ ? GridMGHierarchy::Bottom::Dense : GridMGHierarchy::Bottom::GCR;
+  }
 
   // One Mpc solve from a zero guess with its true-residual check. No tier logic.
   SolveStats SolveOnce(LinearOperatorBase<LatticeFermion> &linop, const LatticeFermion &b,
                        LatticeFermion &x, RealD bnorm2)
   {
-    const GridMGParams &p = H_.Params();
     SolveStats st;
     const double t0 = usecond();
     x = Zero();
     x.Checkerboard() = b.Checkerboard();
-    ProbeMG::FlexibleGCR<LatticeFermionD> gcr(tol_, p.outer_maxiter, linop, H_.Preconditioner(),
-                                              p.outer_mmax, p.outer_nstep);
-    gcr.Level(1);
-    gcr.verbose = (p.verbose >= 2) ? 1 : 0;
-    // The probe's outer settings: zero_guess stays false (one Op on the first cycle, the
-    // measured best2 behaviour) and the verify block is off because the residual is checked
-    // below instead, by the same single extra Op.
-    gcr.zero_guess = false;
-    gcr.verify_residual = false;
-    gcr(b, x);
-    st.iterations = gcr.steps;
+    // Grid's outer Krylov on the chain of this solver's coarsest level.
+    st.iterations = H_.Levels().OuterSolve(linop, b, x, tol_, CoarsestLevel(), name_);
 
     LatticeFermion r(b.Grid());
     r.Checkerboard() = b.Checkerboard();
@@ -177,7 +220,7 @@ class GridMGSchurSolver : public RungSolverBase {
   {
     const GridMGParams &p = H_.Params();
     const RealD bnorm2 = norm2(b);
-    if (bnorm2 == 0.0) {  // FlexibleGCR would never meet a zero target
+    if (bnorm2 == 0.0) {  // a relative target on a zero source is never met
       x = Zero();
       x.Checkerboard() = b.Checkerboard();
       return SolveStats();
@@ -210,6 +253,9 @@ class GridMGSchurSolver : public RungSolverBase {
     return st;
   }
 
+  // One line per Mpc solve (GRID_MG_VERBOSE >= 1). "op_applies fine N coarse M" counts the
+  // operator applications of this solve's chain (fine = Mpc, coarse = level-1 operator; OpCounts,
+  // mg_solvers.h), not V-cycles.
   void Log(int which, const SolveStats &st, long long fine0, long long coarse0,
            const char *suffix) const
   {
@@ -217,8 +263,9 @@ class GridMGSchurSolver : public RungSolverBase {
     std::cout << GridLogMessage << Tag() << "solve " << which << "/2 iters " << st.iterations
               << " true_rel_residual " << st.true_residual << " tol " << tol_ << " seconds "
               << st.seconds << " gen " << H_.Generation() << " build " << H_.Builds()
-              << " vcycle_applies fine " << (H_.Counts().fine - fine0) << " coarse "
-              << (H_.Counts().coarse - coarse0) << suffix << std::endl;
+              << " op_applies fine " << (H_.Counts().fine - fine0) << " coarse "
+              << (H_.Counts().coarse - coarse0) << suffix
+              << (dense_ ? " bottom dense" : " bottom gcr") << std::endl;
   }
 
   GridMGHierarchy &H_;
@@ -226,10 +273,12 @@ class GridMGSchurSolver : public RungSolverBase {
   int cb_;
   std::string name_;
   bool donor_;
-  bool import_if_stale_ = false;  // M3 heatbath mode, ImportIfHierarchyStale()
+  bool dense_;                    // dense coarsest level (else GCR)
+  bool import_if_stale_ = false;  // heatbath mode, ImportIfHierarchyStale()
   long long calls_ = 0;
   long long stale_imports_ = 0;
   SolveStats last_[2];
+  GaugeFingerprint diag_fpU_;  // GRID_MG_DIAG_HMC: the U of this solver's last SetGauge
 };
 
 }  // namespace Grid

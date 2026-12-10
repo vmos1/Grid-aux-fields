@@ -124,7 +124,8 @@ public:
  
   //////////////////////////////////////////////////////////////////////////////////////////
   // Runtime gates of the batched smearing pullback (update_P_batched below).  Read once
-  // (function-local statics).  Strict parse: unset, empty or 0 = off; 1 = on; else exit.
+  // (function-local statics).  Strict parse: unset, empty or 0 = off; 1 = on; any other
+  // value stops the run with an error message on Grid's error log stream and a GRID_ASSERT.
   //////////////////////////////////////////////////////////////////////////////////////////
   static bool batch_smear_gate(const char *name) {
     const char *v = std::getenv(name);
@@ -132,8 +133,9 @@ public:
     const std::string s(v);
     if (s == "1") return true;
     if (s == "0") return false;
-    std::cerr << name << "=" << v << ": must be 0 or 1." << std::endl;
-    exit(EXIT_FAILURE);
+    std::cout << GridLogError << name << "=" << v << ": must be 0 or 1." << std::endl;
+    const bool switch_value_is_0_or_1 = false;
+    GRID_ASSERT(switch_value_is_0_or_1);
     return false;
   }
   static bool batch_smear_on(void) {
@@ -143,6 +145,12 @@ public:
   static bool batch_smear_check(void) {
     static const bool chk = batch_smear_gate("HASEN_GRID_BATCH_SMEAR_CHECK");
     return chk;
+  }
+  // MemoryManager::Print() ends in cudaMemGetInfo, which synchronises the device, so the
+  // force loops call it only when INTEGRATOR_VERBOSE_MEM is set (any value). Read once.
+  static bool verbose_mem_on(void) {
+    static const bool on = std::getenv("INTEGRATOR_VERBOSE_MEM") != nullptr;
+    return on;
   }
 
   void update_P(MomentaField& Mom, Field& U, int level, double ep) {
@@ -167,10 +175,8 @@ public:
 
       double start_force = usecond();
 
-      // MemoryManager::Print() each call cudaMemGetInfo's which synchronizes
-      // the device — gates async kernel overlap and dominates wallclock per
-      // call. Disabled by default; INTEGRATOR_VERBOSE_MEM=1 re-enables.
-      bool _verbose_mem = std::getenv("INTEGRATOR_VERBOSE_MEM") != nullptr;
+      // MemoryManager::Print() synchronises the device (verbose_mem_on above); off by default.
+      const bool _verbose_mem = verbose_mem_on();
       if (_verbose_mem) MemoryManager::Print();
       as[level].actions.at(a)->deriv_timer_start();
       as[level].actions.at(a)->deriv(Smearer, force);  // deriv should NOT include Ta
@@ -247,7 +253,7 @@ public:
   // (deriv_num, "Force average size", FORCES summaries) holds the raw numbers too.  The
   // level's pulled-back smeared sum is logged once as "[level] batched smeared force ...",
   // with the stock norm definitions.  The LevelForces total keeps its stock meaning (post
-  // pullback, all actions).  deriv_us of a smeared action now excludes the pullback; the
+  // pullback, all actions).  Here deriv_us of a smeared action excludes the pullback; the
   // pullback time goes to LevelForces[level]'s deriv timer, printed by print_timer.
   //
   // HASEN_GRID_BATCH_SMEAR_CHECK=1 (read only with the gate on): also pulls back each
@@ -294,7 +300,7 @@ public:
       auto act = as[level].actions.at(a);
       const bool smeared = act->is_smeared;
 
-      bool _verbose_mem = std::getenv("INTEGRATOR_VERBOSE_MEM") != nullptr;
+      const bool _verbose_mem = verbose_mem_on();
       if (_verbose_mem) MemoryManager::Print();
       act->deriv_timer_start();
       if (smeared) act->deriv(Smearer.get_U(true), force);  // RAW dS/dU_smeared, no pullback

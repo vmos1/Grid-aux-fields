@@ -42,7 +42,6 @@ public:
   static const bool isFundamental = Representation::isFundamental;
   static const bool LsVectorised=false;
   static const bool isGparity=false;
-  static const int Nhcs = Options::Nhcs;
 
   typedef PeriodicGaugeImpl<GaugeImplTypes<S, Dimension > > Gimpl;
   INHERIT_GIMPL_TYPES(Gimpl);
@@ -51,25 +50,22 @@ public:
   constexpr bool is_fundamental() const{return Dimension == Nc ? 1 : 0;}
     
   typedef typename Options::_Coeff_t Coeff_t;
-  typedef typename Options::template PrecisionMapper<Simd>::LowerPrecVector SimdL;
       
   template <typename vtype> using iImplSpinor            = iScalar<iVector<iVector<vtype, Dimension>, Ns> >;
   template <typename vtype> using iImplPropagator        = iScalar<iMatrix<iMatrix<vtype, Dimension>, Ns> >;
   template <typename vtype> using iImplHalfSpinor        = iScalar<iVector<iVector<vtype, Dimension>, Nhs> >;
-  template <typename vtype> using iImplHalfCommSpinor    = iScalar<iVector<iVector<vtype, Dimension>, Nhcs> >;
   template <typename vtype> using iImplDoubledGaugeField = iVector<iScalar<iMatrix<vtype, Dimension> >, Nds>;
     
   typedef iImplSpinor<Simd>            SiteSpinor;
   typedef iImplPropagator<Simd>        SitePropagator;
   typedef iImplHalfSpinor<Simd>        SiteHalfSpinor;
-  typedef iImplHalfCommSpinor<SimdL>   SiteHalfCommSpinor;
   typedef iImplDoubledGaugeField<Simd> SiteDoubledGaugeField;
     
   typedef Lattice<SiteSpinor>            FermionField;
   typedef Lattice<SitePropagator>        PropagatorField;
   typedef Lattice<SiteDoubledGaugeField> DoubledGaugeField;
     
-  typedef WilsonCompressor<SiteHalfCommSpinor,SiteHalfSpinor, SiteSpinor> Compressor;
+  typedef WilsonCompressor<SiteHalfSpinor, SiteSpinor> Compressor;
   typedef WilsonImplParams ImplParams;
   typedef WilsonStencil<SiteSpinor, SiteHalfSpinor,ImplParams> StencilImpl;
   typedef const typename StencilImpl::View_type StencilView;
@@ -171,10 +167,40 @@ public:
   }
 
   inline void InsertForce4D(GaugeField &mat, FermionField &Btilde, FermionField &A,int mu){
-    GaugeLinkField link(mat.Grid());
-    link = TraceIndex<SpinIndex>(outerProduct(Btilde,A)); 
-    PokeIndex<LorentzIndex>(mat,link,mu);
-  }   
+    // Runtime gate HASEN_GRID_FUSED_OUTER=1 (default off). Off: the lattice outerProduct builds
+    // the whole spin-colour matrix field (one GPU thread per site doing every SIMD lane), then
+    // TraceIndex sums its spin diagonal and PokeIndex stores it. On:
+    // one kernel, the 4D twin of InsertForce5D below: each lane sums the colour outer products
+    // over spin and writes the colour matrix straight into mat(mu). Same sum order as
+    // traceIndex (zero, then spin 0..3).
+    static const bool fused = [](){ const char *e = getenv("HASEN_GRID_FUSED_OUTER"); return e && e[0]=='1'; }();
+    if (!fused) {
+      GaugeLinkField link(mat.Grid());
+      link = TraceIndex<SpinIndex>(outerProduct(Btilde,A));
+      PokeIndex<LorentzIndex>(mat,link,mu);
+      return;
+    }
+    // Not conformable(): in the Schur derivatives mat lives on a different (layout-equal) grid
+    // object than the fermions (see DhopDerivOE). The gate-off path's PokeIndex walks mat's sites
+    // and reads the trace field at the same index; this kernel does the same, so require only that.
+    GRID_ASSERT(Btilde.Grid()->oSites() == mat.Grid()->oSites());
+    GRID_ASSERT(A.Grid()->oSites() == mat.Grid()->oSites());
+    const int Nsimd = SiteSpinor::Nsimd();
+    autoView( mat_v , mat, AcceleratorWrite);
+    autoView( Btilde_v , Btilde, AcceleratorRead);
+    autoView( A_v , A, AcceleratorRead);
+    accelerator_for(ss,mat.Grid()->oSites(),Nsimd,{
+      typedef decltype(coalescedRead(mat_v[ss](mu)() )) ColorMatrixType;
+      ColorMatrixType sum;
+      zeroit(sum);
+      for(int spn=0;spn<Ns;spn++){ //sum over spin
+        auto bb = coalescedRead(Btilde_v[ss]()(spn) ); //color vector
+        auto aa = coalescedRead(A_v[ss]()(spn) );
+        sum = sum + outerProduct(bb,aa);
+      }
+      coalescedWrite(mat_v[ss](mu)(), sum);
+    });
+  }
       
     inline void outerProductImpl(PropagatorField &mat, const FermionField &B, const FermionField &A){
       mat = outerProduct(B,A); 
@@ -242,12 +268,19 @@ public:
 typedef WilsonImpl<vComplex,  FundamentalRepresentation, CoeffReal > WilsonImplR;  // Real.. whichever prec
 typedef WilsonImpl<vComplexF, FundamentalRepresentation, CoeffReal > WilsonImplF;  // Float
 typedef WilsonImpl<vComplexD, FundamentalRepresentation, CoeffReal > WilsonImplD;  // Double
-typedef WilsonImpl<vComplexD2, FundamentalRepresentation, CoeffReal > WilsonImplD2;  // Double
+
+/////////////////////////////////////////////////////////////////////////////
+// Lexicographic Wilson implementations
+/////////////////////////////////////////////////////////////////////////////
+typedef WilsonImpl<sComplexF, FundamentalRepresentation, CoeffReal > lexWilsonImplF;
+typedef WilsonImpl<sComplexD, FundamentalRepresentation, CoeffReal > lexWilsonImplD;
+/////////////////////////////////////////////////////////////////////////////
+// End lexicographic Wilson implementations
+/////////////////////////////////////////////////////////////////////////////
 
 typedef WilsonImpl<vComplex,  FundamentalRepresentation, CoeffComplex > ZWilsonImplR; // Real.. whichever prec
 typedef WilsonImpl<vComplexF, FundamentalRepresentation, CoeffComplex > ZWilsonImplF; // Float
 typedef WilsonImpl<vComplexD, FundamentalRepresentation, CoeffComplex > ZWilsonImplD; // Double
-typedef WilsonImpl<vComplexD2, FundamentalRepresentation, CoeffComplex > ZWilsonImplD2; // Double
 
 typedef WilsonImpl<vComplex,  AdjointRepresentation, CoeffReal > WilsonAdjImplR;   // Real.. whichever prec
 typedef WilsonImpl<vComplexF, AdjointRepresentation, CoeffReal > WilsonAdjImplF;  // Float

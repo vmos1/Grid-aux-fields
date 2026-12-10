@@ -49,10 +49,13 @@ CompactWilsonCloverFermion<Impl, CloverHelpers>::CompactWilsonCloverFermion(Gaug
   , csw_t(_csw_t)
   , cF(_cF)
   , fixedBoundaries(impl_p.boundary_phases[Nd-1] == 0.0)
-  , Diagonal(&Fgrid),        Triangle(&Fgrid)
-  , DiagonalEven(&Hgrid),    TriangleEven(&Hgrid)
-  , DiagonalOdd(&Hgrid),     TriangleOdd(&Hgrid)
-  , DiagonalInv(&Fgrid),     TriangleInv(&Fgrid)
+  , _full(MakeFullStore(&Fgrid, _fullShared))
+  , _tri(MakeTriangleStore(&Hgrid, _csw_r, _csw_t, _cF, clover_anisotropy,
+                           impl_p.boundary_phases[Nd-1] == 0.0, _triShared))
+  , Diagonal(_full->Diagonal),       Triangle(_full->Triangle)
+  , DiagonalEven(&Hgrid),            TriangleEven(_tri->TriangleEven)
+  , DiagonalOdd(&Hgrid),             TriangleOdd(_tri->TriangleOdd)
+  , DiagonalInv(_full->DiagonalInv), TriangleInv(_full->TriangleInv)
   , DiagonalInvEven(&Hgrid), TriangleInvEven(&Hgrid)
   , DiagonalInvOdd(&Hgrid),  TriangleInvOdd(&Hgrid)
   , Tmp(&Fgrid)
@@ -144,6 +147,8 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::Mooee(const FermionField& 
     } else {
       MooeeInternal(in, out, DiagonalEven, TriangleEven);
     }
+  } else if(_fullShared) {
+    MooeeFullByParity(in, out, false);
   } else {
     MooeeInternal(in, out, Diagonal, Triangle);
   }
@@ -163,6 +168,8 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::MooeeInv(const FermionFiel
     } else {
       MooeeInternal(in, out, DiagonalInvEven, TriangleInvEven);
     }
+  } else if(_fullShared) {
+    MooeeFullByParity(in, out, true);
   } else {
     MooeeInternal(in, out, DiagonalInv, TriangleInv);
   }
@@ -191,7 +198,6 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField& force, 
   // NOTE: code copied from original clover term
   conformable(X.Grid(), Y.Grid());
   conformable(X.Grid(), force.Grid());
-  GaugeLinkField force_mu(force.Grid()), lambda(force.Grid());
   GaugeField clover_force(force.Grid());
   PropagatorField Lambda(force.Grid());
 
@@ -214,164 +220,38 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::MDeriv(GaugeField& force, 
   Impl::outerProductImpl(Lambda, X, Y);
   //std::cout << "Lambda:" << Lambda << std::endl;
 
-  Gamma::Algebra sigma[] = {
-      Gamma::Algebra::SigmaXY,
-      Gamma::Algebra::SigmaXZ,
-      Gamma::Algebra::SigmaXT,
-      Gamma::Algebra::MinusSigmaXY,
-      Gamma::Algebra::SigmaYZ,
-      Gamma::Algebra::SigmaYT,
-      Gamma::Algebra::MinusSigmaXZ,
-      Gamma::Algebra::MinusSigmaYZ,
-      Gamma::Algebra::SigmaZT,
-      Gamma::Algebra::MinusSigmaXT,
-      Gamma::Algebra::MinusSigmaYT,
-      Gamma::Algebra::MinusSigmaZT};
-
-  /*
-    sigma_{\mu \nu}=
-    | 0         sigma[0]  sigma[1]  sigma[2] |
-    | sigma[3]    0       sigma[4]  sigma[5] |
-    | sigma[6]  sigma[7]     0      sigma[8] |
-    | sigma[9]  sigma[10] sigma[11]   0      |
-  */
-
-  int count = 0;
-  clover_force = Zero();
-  for (int mu = 0; mu < 4; mu++)
-  {
-    force_mu = Zero();
-    for (int nu = 0; nu < 4; nu++)
-    {
-      if (mu == nu)
-        continue;
-
-      RealD factor;
-      if (nu == 4 || mu == 4)
-      {
-        factor = 2.0 * csw_t;
-      }
-      else
-      {
-        factor = 2.0 * csw_r;
-      }
-      PropagatorField Slambda = Gamma(sigma[count]) * Lambda; // sigma checked
-      Impl::TraceSpinImpl(lambda, Slambda);                   // traceSpin ok
-      force_mu -= factor*CloverHelpers::Cmunu(U, lambda, mu, nu);   // checked
-      count++;
-    }
-
-    pokeLorentz(clover_force, U[mu] * force_mu, mu);
-  }
+  // The clover-term derivative (WilsonCloverHelpers::CloverDeriv: csw_t on the planes that
+  // contain the temporal direction, csw_r on the spatial planes, as in the clover term).
+  Helpers::template CloverDeriv<CloverHelpers>(*this, clover_force, U, Lambda, csw_r, csw_t);
   //clover_force *= csw;
   force += clover_force;
 }
 
-// Clover-diagonal force on the odd sublattice.  Implementation mirrors
-// WilsonCloverFermion::MooDeriv exactly: the force depends only on the gauge
-// links (this->Umu) and the outer product of the (odd-parity) fermion fields,
-// NOT on the stored clover term, so the compact Diagonal/Triangle layout is
-// irrelevant here and no ConvertLayout is needed.  Bit-identical to the
-// non-compact operator.  (The local gauge-link vector is named `Ulinks` to
-// avoid shadowing the `U` fermion-field argument.)
+// Clover-diagonal force on the odd sublattice, the same function as
+// WilsonCloverFermion::MooDeriv (WilsonCloverHelpers::CloverDerivCb): the force
+// depends only on the gauge links (this->Umu) and the outer product of the
+// (odd-parity) fermion fields, not on the stored clover term, so the compact
+// Diagonal/Triangle layout plays no part. The factor on each plane is MDeriv's
+// (csw_t on the planes that contain the temporal direction, csw_r on the others).
+// Open (fixed) temporal boundaries are refused, as in MDeriv: there ImportGauge modifies the
+// boundary clover terms (ModifyBoundaries, coefficient cF) and the operator masks the
+// boundary, and CloverDerivCb differentiates neither.
 template<class Impl, class CloverHelpers>
 void CompactWilsonCloverFermion<Impl, CloverHelpers>::MooDeriv(GaugeField& mat, const FermionField& U, const FermionField& V, int dag) {
-  GRID_ASSERT(!fixedBoundaries); // TODO check for changes required for open bc
+  GRID_ASSERT(!fixedBoundaries); // open bc: see the note above
   GRID_ASSERT(U.Checkerboard() == Odd);
   GRID_ASSERT(V.Checkerboard() == Odd);
-
-  FermionField Uf(this->GaugeGrid()), Vf(this->GaugeGrid());
-  Uf = Zero(); Vf = Zero();
-  setCheckerboard(Uf, U);
-  setCheckerboard(Vf, V);
-
-  GaugeLinkField force_mu(mat.Grid()), lambda(mat.Grid());
-  PropagatorField Lambda(mat.Grid());
-
-  std::vector<GaugeLinkField> Ulinks(Nd, mat.Grid());
-  Impl::extractLinkField(Ulinks, this->Umu);
-
-  Impl::outerProductImpl(Lambda, Uf, Vf);
-
-  Gamma::Algebra sigma[] = {
-      Gamma::Algebra::SigmaXY,
-      Gamma::Algebra::SigmaXZ,
-      Gamma::Algebra::SigmaXT,
-      Gamma::Algebra::MinusSigmaXY,
-      Gamma::Algebra::SigmaYZ,
-      Gamma::Algebra::SigmaYT,
-      Gamma::Algebra::MinusSigmaXZ,
-      Gamma::Algebra::MinusSigmaYZ,
-      Gamma::Algebra::SigmaZT,
-      Gamma::Algebra::MinusSigmaXT,
-      Gamma::Algebra::MinusSigmaYT,
-      Gamma::Algebra::MinusSigmaZT};
-
-  int count = 0;
-  mat = Zero();
-  for (int mu = 0; mu < 4; mu++) {
-    force_mu = Zero();
-    for (int nu = 0; nu < 4; nu++) {
-      if (mu == nu) continue;
-      RealD factor = (nu == 4 || mu == 4) ? 2.0 * csw_t : 2.0 * csw_r;
-      PropagatorField Slambda = Gamma(sigma[count]) * Lambda;
-      Impl::TraceSpinImpl(lambda, Slambda);
-      force_mu -= factor * CloverHelpers::Cmunu(Ulinks, lambda, mu, nu);
-      count++;
-    }
-    pokeLorentz(mat, Ulinks[mu] * force_mu, mu);
-  }
+  Helpers::template CloverDerivCb<CloverHelpers>(*this, mat, this->Umu, U, V, csw_r, csw_t);
 }
 
-// Clover-diagonal force on the even sublattice.  Identical to MooDeriv above
-// except the inputs are even-parity (mirrors WilsonCloverFermion::MeeDeriv).
+// Clover-diagonal force on the even sublattice: MooDeriv above for even-parity
+// inputs (as WilsonCloverFermion::MeeDeriv); open boundaries are refused for the same reason.
 template<class Impl, class CloverHelpers>
 void CompactWilsonCloverFermion<Impl, CloverHelpers>::MeeDeriv(GaugeField& mat, const FermionField& U, const FermionField& V, int dag) {
-  GRID_ASSERT(!fixedBoundaries); // TODO check for changes required for open bc
+  GRID_ASSERT(!fixedBoundaries); // open bc: see the note at MooDeriv
   GRID_ASSERT(U.Checkerboard() == Even);
   GRID_ASSERT(V.Checkerboard() == Even);
-
-  FermionField Uf(this->GaugeGrid()), Vf(this->GaugeGrid());
-  Uf = Zero(); Vf = Zero();
-  setCheckerboard(Uf, U);
-  setCheckerboard(Vf, V);
-
-  GaugeLinkField force_mu(mat.Grid()), lambda(mat.Grid());
-  PropagatorField Lambda(mat.Grid());
-
-  std::vector<GaugeLinkField> Ulinks(Nd, mat.Grid());
-  Impl::extractLinkField(Ulinks, this->Umu);
-
-  Impl::outerProductImpl(Lambda, Uf, Vf);
-
-  Gamma::Algebra sigma[] = {
-      Gamma::Algebra::SigmaXY,
-      Gamma::Algebra::SigmaXZ,
-      Gamma::Algebra::SigmaXT,
-      Gamma::Algebra::MinusSigmaXY,
-      Gamma::Algebra::SigmaYZ,
-      Gamma::Algebra::SigmaYT,
-      Gamma::Algebra::MinusSigmaXZ,
-      Gamma::Algebra::MinusSigmaYZ,
-      Gamma::Algebra::SigmaZT,
-      Gamma::Algebra::MinusSigmaXT,
-      Gamma::Algebra::MinusSigmaYT,
-      Gamma::Algebra::MinusSigmaZT};
-
-  int count = 0;
-  mat = Zero();
-  for (int mu = 0; mu < 4; mu++) {
-    force_mu = Zero();
-    for (int nu = 0; nu < 4; nu++) {
-      if (mu == nu) continue;
-      RealD factor = (nu == 4 || mu == 4) ? 2.0 * csw_t : 2.0 * csw_r;
-      PropagatorField Slambda = Gamma(sigma[count]) * Lambda;
-      Impl::TraceSpinImpl(lambda, Slambda);
-      force_mu -= factor * CloverHelpers::Cmunu(Ulinks, lambda, mu, nu);
-      count++;
-    }
-    pokeLorentz(mat, Ulinks[mu] * force_mu, mu);
-  }
+  Helpers::template CloverDerivCb<CloverHelpers>(*this, mat, this->Umu, U, V, csw_r, csw_t);
 }
 
 template<class Impl, class CloverHelpers>
@@ -386,6 +266,72 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::MooeeInternal(const Fermio
   conformable(in, triangle);
 
   CompactHelpers::MooeeKernel(diagonal.oSites(), 1, in, out, diagonal, triangle);
+}
+
+template<class Impl, class CloverHelpers>
+void CompactWilsonCloverFermion<Impl, CloverHelpers>::MooeeFullByParity(const FermionField& in,
+                                                                         FermionField& out, bool inverse) {
+  GridBase* hgrid = this->FermionRedBlackGrid();
+  FermionField in_e(hgrid), in_o(hgrid), out_e(hgrid), out_o(hgrid);
+  pickCheckerboard(Even, in_e, in);
+  pickCheckerboard(Odd,  in_o, in);
+  if(inverse) {
+    MooeeInternal(in_e, out_e, DiagonalInvEven, TriangleInvEven);
+    MooeeInternal(in_o, out_o, DiagonalInvOdd,  TriangleInvOdd);
+  } else {
+    MooeeInternal(in_e, out_e, DiagonalEven, TriangleEven);
+    MooeeInternal(in_o, out_o, DiagonalOdd,  TriangleOdd);
+  }
+  setCheckerboard(out, out_e);
+  setCheckerboard(out, out_o);
+  out.Checkerboard() = in.Checkerboard();
+}
+
+// The full-volume set: own, or (HASEN_GRID_SHARE_OP_FIELDS=1, Impl D or F) one import scratch set
+// per Impl and full grid (SharedOperatorFields.h).
+template<class Impl, class CloverHelpers>
+std::shared_ptr<CompactCloverFullStore<Impl>>
+CompactWilsonCloverFermion<Impl, CloverHelpers>::MakeFullStore(GridBase* F, bool& shared) {
+  shared = false;
+  if constexpr (ShareableWilsonImpl<Impl>::value) {
+    if(ShareOpFieldsEnabled()) {
+      CompactCloverFullKey k;
+      k.F = F;
+      shared = true;
+      return SharedFieldPool<CompactCloverFullStore<Impl>, CompactCloverFullKey>::Get(
+          k, [F] { return new CompactCloverFullStore<Impl>(F); });
+    }
+  }
+  return std::make_shared<CompactCloverFullStore<Impl>>(F);
+}
+
+// The off-diagonal halves: own, or shared by operators with the same (shared) link set, csw, cF
+// and anisotropy. Standard clover with periodic/antiperiodic time only: the mass must stay out of
+// the off-diagonal (SharedOperatorFields.h).
+template<class Impl, class CloverHelpers>
+std::shared_ptr<CompactCloverTriangleStore<Impl>>
+CompactWilsonCloverFermion<Impl, CloverHelpers>::MakeTriangleStore(GridBase* H, RealD k_csw_r, RealD k_csw_t,
+                                                                    RealD k_cF,
+                                                                    const WilsonAnisotropyCoefficients& anis,
+                                                                    bool fixedBC, bool& shared) {
+  shared = false;
+  if(std::is_same<CloverHelpers, CompactCloverHelpers<Impl>>::value && this->LinksShared() && !fixedBC) {
+    CompactCloverTriangleKey k;
+    k.links = static_cast<const void*>(this->_links.get());
+    k.H = H;
+    k.csw_r = k_csw_r;
+    k.csw_t = k_csw_t;
+    k.cF = k_cF;
+    k.aniso = anis.isAnisotropic;
+    k.t_direction = anis.t_direction;
+    k.xi_0 = anis.xi_0;
+    k.nu = anis.nu;
+    std::shared_ptr<void> keep = this->_links;
+    shared = true;
+    return SharedFieldPool<CompactCloverTriangleStore<Impl>, CompactCloverTriangleKey>::Get(
+        k, [H, keep] { return new CompactCloverTriangleStore<Impl>(H, keep); });
+  }
+  return std::make_shared<CompactCloverTriangleStore<Impl>>(H, nullptr);
 }
 
 template<class Impl, class CloverHelpers>
@@ -454,6 +400,7 @@ void CompactWilsonCloverFermion<Impl, CloverHelpers>::ImportGauge(const GaugeFie
   pickCheckerboard(Even, TriangleInvEven, TriangleInv);
   pickCheckerboard(Odd,  DiagonalInvOdd,  DiagonalInv);
   pickCheckerboard(Odd,  TriangleInvOdd,  TriangleInv);
+  MarkTriangleWritten(-1);  // shared halves: other operators must re-import (SharedOperatorFields.h)
 
   // Report timings
   double t9 = usecond();

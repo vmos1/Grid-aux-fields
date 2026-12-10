@@ -1,4 +1,4 @@
-SUBDIRS = . core forces hmc solver debug smearing IO lanczos sp2n txqcd dtxqcd
+SUBDIRS = . core forces hmc solver debug smearing IO lanczos sp2n lexLattice txqcd dtxqcd
 
 if BUILD_CHROMA_REGRESSION
   SUBDIRS+= qdpxx

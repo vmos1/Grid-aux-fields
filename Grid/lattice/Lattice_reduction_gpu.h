@@ -214,8 +214,9 @@ inline typename vobj::scalar_objectD sumD_gpu_small(const vobj *lat, Integer osi
   GRID_ASSERT(ok);
 
   Integer smemSize = numThreads * sizeof(sobj);
-  deviceVector<sobj> buffer(numBlocks);
-  sobj *buffer_v = &buffer[0];
+  // Block sums in the persistent reduction scratch (ReductionScratch,
+  // Lattice_reduction.h), not a device allocation per call.
+  sobj *buffer_v = ReductionScratch<sobj>(ReductionScratchBlocks,numBlocks);
   sobj result;
 
 #ifdef GRID_REDUCTION_TIMING
@@ -344,8 +345,8 @@ inline void sumD_gpu_reduce_words(const vobj *lat, Integer osites,
   GRID_ASSERT(ok);
 
   Integer smemSize = numThreads * sizeof(BundleScalarD);
-  deviceVector<BundleScalarD> buffer(numBlocks);
-  BundleScalarD *buffer_v = &buffer[0];
+  // Persistent block sums, as sumD_gpu_small.
+  BundleScalarD *buffer_v = ReductionScratch<BundleScalarD>(ReductionScratchBlocks,numBlocks);
   BundleScalarD result;
 
 #ifdef GRID_REDUCTION_TIMING
@@ -437,6 +438,12 @@ inline typename vobj::scalar_object sum_gpu_large(const vobj *lat, Integer osite
   sobj result;
   result = sumD_gpu_large(lat,osites);
   return result;
+}
+template<class Word> Word checksum_gpu(Word *vec,uint64_t L)
+{
+  Word w;
+  bzero(&w,sizeof(w));
+  return w;
 }
 
 NAMESPACE_END(Grid);

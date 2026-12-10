@@ -1,10 +1,38 @@
+/*************************************************************************************
+
+    Grid physics library, www.github.com/paboyle/Grid
+
+    Source file: ./lib/qcd/action/pseudofermion/TwoFlavourSchurCloverAction.h
+
+    Copyright (C) 2026
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with this program; if not, write to the Free Software Foundation, Inc.,
+    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+    See the full license in the file "LICENSE" in the top level distribution directory
+*************************************************************************************/
+/*  END LEGAL */
 #pragma once
 // Two-flavour Schur-complement pseudofermion action for Wilson-Clover.
 //
-// Paired with QCDLogDetCloverEOAction for the even-even block:
-//   det(M†M) = det(Mee†Mee) × det(Mpc†Mpc)
+// Paired with a log-det action for the even-even block (QCDLogDetCompactCloverEOAction):
+//   det(M^dag M) = det(Mee^dag Mee) x det(Mpc^dag Mpc)
+// Both factors must come from the same operator, and that action takes only
+// CompactWilsonCloverFermion, so such a pairing instantiates FermionOp =
+// CompactWilsonCloverFermion (the default below is the non-compact WilsonCloverFermion).
 //
-// This action handles:  S_pf = Phi† (Mpc†Mpc)^{-1} Phi   [Phi on odd sublattice]
+// This action handles:  S_pf = Phi^dag (Mpc^dag Mpc)^{-1} Phi   [Phi on odd sublattice]
 //
 // Unlike TwoFlavourEvenOddPseudoFermionAction, this does NOT assume ConstEE.
 // The force includes clover contributions:
@@ -13,8 +41,7 @@
 //   3. Even-site chain rule: Moe Mee^{-1} dMee/dU Mee^{-1} Meo
 
 #include <Grid/qcd/action/fermion/WilsonCloverFermion.h>
-// M5 fused clover force (opt-in, HASEN_GRID_FUSED_CLOVER_FORCE=1): resolved through -I$HB/src
-// (build_driver_stock.sh, build_test_*.sh). Local edit, not in the Grid-TXQCD fork copy.
+// Fused clover force (opt-in, HASEN_GRID_FUSED_CLOVER_FORCE=1).
 #include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
 #include <Grid/qcd/action/pseudofermion/hasen/import_guard.h>
 
@@ -94,21 +121,22 @@ public:
 
     SchurDifferentiableOperator<Impl> Mpc(FermOp);
 
-    // Solve for X = (Mpc†Mpc)^{-1} Phi, Y = Mpc X
+    // Solve for X = (Mpc^dag Mpc)^{-1} Phi, Y = Mpc X
     X = Zero();
     DerivativeSolver(Mpc, PhiOdd, X);
     Mpc.Mpc(X, Y);
 
-    // 1. Standard hopping-term forces (MoeDeriv, MeoDeriv through SchurDeriv)
+    // 1. Standard hopping-term forces (MoeDeriv, MeoDeriv through
+    //    SchurDifferentiableOperator::MpcDeriv and MpcDagDeriv)
     Mpc.MpcDeriv(tmp, Y, X);
     dSdU = tmp;
     Mpc.MpcDagDeriv(tmp, X, Y);
     dSdU = dSdU + tmp;
 
     if (FusedCloverForceEnabled()) {
-      // M5 fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE=1, src/clover_force/
-      // fused_clover_force.h): the four MooDeriv/MeeDeriv calls of the else branch become
-      // four outer products (each result is added with +1 there) and ONE clover pass.
+      // Fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE=1, hasen/fused_clover_force.h):
+      // the four MooDeriv/MeeDeriv calls below become four outer products (each result is
+      // added with +1 there) and ONE clover pass.
       FusedCloverForce<Impl> fused(fcbgrid);
       fused.AccumulateMoo(1.0, Y, X);            // FermOp.MooDeriv(Y, X) -> dSdU + tmp
       fused.AccumulateMoo(1.0, X, Y);            // FermOp.MooDeriv(X, Y) -> dSdU + tmp
@@ -131,7 +159,7 @@ public:
     dSdU = dSdU + tmp;
 
     // 3. Even-site clover force (chain rule through Mee^{-1})
-    //    W_e = Mee^{-1} Meo X,  Z_e = Mee^{-†} Moe† Y
+    //    W_e = Mee^{-1} Meo X,  Z_e = Mee^{-dag} Moe^dag Y
     FermionField W_e(fcbgrid), Z_e(fcbgrid), tmp1(fcbgrid);
 
     FermOp.Meooe(X, tmp1);

@@ -1,30 +1,54 @@
+/*************************************************************************************
+
+    Grid physics library, www.github.com/paboyle/Grid
+
+    Source file: ./lib/qcd/action/pseudofermion/OneFlavourSchurCloverRationalAction.h
+
+    Copyright (C) 2026
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with this program; if not, write to the Free Software Foundation, Inc.,
+    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+    See the full license in the file "LICENSE" in the top level distribution directory
+*************************************************************************************/
+/*  END LEGAL */
 #pragma once
 // One-flavour Schur-complement RHMC for Wilson-Clover.
 //
-// det(M†M)^{1/2} = det(Mee†Mee)^{1/2} × det(Mpc†Mpc)^{1/2}
+// det(M^dag M)^{1/2} = det(Mee^dag Mee)^{1/2} x det(Mpc^dag Mpc)^{1/2}
 //
-// This action handles: det(Mpc†Mpc)^{1/2} via rational approximation.
-// Paired with QCDLogDetCloverEOAction(nf=1) for the even-even block.
+// This action handles: det(Mpc^dag Mpc)^{1/2} via rational approximation.
+// Paired with QCDLogDetCompactCloverEOAction (nf=1) for the even-even block. Both factors must
+// come from the same operator, and that action takes only CompactWilsonCloverFermion, so such a
+// pairing instantiates FermionOp = CompactWilsonCloverFermion (the default below is the
+// non-compact WilsonCloverFermion).
 //
 // Unlike OneFlavourEvenOddRationalPseudoFermionAction, this does NOT assume ConstEE.
 // The force includes clover corrections (MooDeriv, MeeDeriv chain rule).
 
 #include <Grid/qcd/action/fermion/WilsonCloverFermion.h>
-// A3: every ImportGauge into FermOp goes through the exact-skip guard (HASEN_GRID_IMPORT_SKIP=1,
-// default off = plain ImportGauge). The strange operator is also imported by the MP deriv and by
-// the strange log-det action, all guarded, so the guard sees ALL imports into it (hazard 1).
+// Every ImportGauge into FermOp goes through the exact-skip guard (HASEN_GRID_IMPORT_SKIP=1,
+// default off = plain ImportGauge). The guard must see every import into an operator (hazard 1
+// in import_guard.h), so the other actions that import the same operator must be guarded too.
 #include <Grid/qcd/action/pseudofermion/hasen/import_guard.h>
 
 NAMESPACE_BEGIN(Grid);
 
-// Separate force (MD) approximation and run-time bounds check (2026-10-05, L191; grid_qcd docs
-// 2026_10_02_agent1_pure_grid_physics_review.md s.3-4). A default-constructed value reproduces the
-// behaviour before 10-05 bit for bit: x^(-1/2) at param.degree and param.tolerance, no check. The
-// OneFlavourRationalParams fields mdtolerance, BoundsCheckFreq and BoundsCheckTol stay unread
-// (every caller passes legacy values there); these replace them. Also used by
-// OneFlavourSchurCloverRationalActionEven.h. The driver tests the macro, so it still builds
-// against the Grid-TXQCD fork copies of these headers, which lack it.
-#define HASEN_STRANGE_RATIONAL_EXTRAS 1
+// Separate force (MD) approximation and run-time bounds check. A default-constructed value gives
+// the behaviour without them: x^(-1/2) at param.degree and param.tolerance, no check. The
+// OneFlavourRationalParams fields mdtolerance, BoundsCheckFreq and BoundsCheckTol are not read;
+// these replace them. Also used by OneFlavourSchurCloverRationalActionEven.h.
 struct OneFlavourSchurRationalExtras {
   int   md_degree = 0;              // degree of the force approximation x^(-1/2); <= 0: param.degree
   RealD md_tolerance = 0.0;         // tolerance of the force multishift; <= 0: param.tolerance
@@ -33,7 +57,7 @@ struct OneFlavourSchurRationalExtras {
   bool  bounds_check_abort = false; // false: WARNING line and continue; true: abort
 };
 
-// Run-time spectral bounds check, modelled on stock Grid's HighBoundCheck and
+// Run-time spectral bounds check, modelled on Grid's HighBoundCheck and
 // InverseSqrtBoundsCheck / InversePowerBoundsCheck (Grid/qcd/action/pseudofermion/Bounds.h, called
 // from OneFlavourEvenOddRational.h S()), but reporting instead of asserting. On the probe X (the
 // refresh's Gaussian noise eta, so no random number is drawn and the chain is unchanged), with
@@ -45,10 +69,10 @@ struct OneFlavourSchurRationalExtras {
 // Each approximation is good to its Remez error delta (relative, AlgRemez::generateApprox) on
 // [lo, hi] only: there |1 - x r(x)^p| <= p delta, so in range err_action <= 4 delta_action and
 // err_md <= 2 delta_md plus the solver floor, while an eigenvalue of Q below lo or above hi lifts
-// them far above it (stock's threshold is tolerance*100). PASS = lambda_max < hi,
+// them far above it (Bounds.h's threshold is tolerance*100). PASS = lambda_max < hi,
 // err_action < lim_action = tol + 4 delta_action and err_md < lim_md = tol + 2 delta_md (so a
-// deliberately low RAT_DEGREE_MD, e.g. 12 with delta 1.4e-6 on [1e-4, 100], does not fire on its
-// own error). One parseable "[StrangeBoundsCheck]" line per check; on FAIL a WARNING line, then
+// deliberately low md_degree does not fire on its own Remez error). One parseable
+// "[RationalBoundsCheck]" line per check; on FAIL a WARNING line, then
 // GRID_ASSERT if abort is set.
 template <class Field>
 bool OneFlavourSchurRationalBoundsCheck(LinearOperatorBase<Field> &Q, const Field &eta,
@@ -97,7 +121,7 @@ bool OneFlavourSchurRationalBoundsCheck(LinearOperatorBase<Field> &Q, const Fiel
   const RealD lim_md = x.bounds_check_tol + 2.0 * remez_md;
   const bool pass = lambda_max < param.hi && err_action < lim_action && err_md < lim_md;
   std::ostringstream os;
-  os << std::setprecision(6) << "[StrangeBoundsCheck] action=" << who << " refresh=" << refresh
+  os << std::setprecision(6) << "[RationalBoundsCheck] action=" << who << " refresh=" << refresh
      << " lo=" << param.lo << " hi=" << param.hi << " degree=" << param.degree
      << " degree_md=" << NegHalf.order << " lambda_max=" << lambda_max
      << " err_action=" << err_action << " err_md=" << err_md << " force_action=" << force_action
@@ -106,15 +130,15 @@ bool OneFlavourSchurRationalBoundsCheck(LinearOperatorBase<Field> &Q, const Fiel
      << " status=" << (pass ? "PASS" : "FAIL");
   std::cout << GridLogMessage << os.str() << std::endl;
   if (!pass) {
-    std::cout << GridLogMessage << "[StrangeBoundsCheck] WARNING: the strange rational approximation"
+    std::cout << GridLogMessage << "[RationalBoundsCheck] WARNING: the rational approximation"
               << " on [" << param.lo << ", " << param.hi << "] does not cover the spectrum of"
               << " Q = Mpc^dag Mpc (lambda_max >= hi, or |1 - Q r(Q)^p| >= lim: an eigenvalue below"
               << " lo or above hi). S, heatbath and force are wrong on those modes and the force is"
-              << " not -dS/dU there (L191). Lower RAT_LO / raise RAT_HI." << std::endl;
+              << " not -dS/dU there. Lower lo / raise hi." << std::endl;
     if (x.bounds_check_abort) {
-      std::cout << GridLogMessage << "[StrangeBoundsCheck] RAT_BOUNDS_CHECK_ABORT=1: aborting."
+      std::cout << GridLogMessage << "[RationalBoundsCheck] bounds_check_abort is set: aborting."
                 << std::endl;
-      GRID_ASSERT(pass && "strange rational bounds check failed (RAT_BOUNDS_CHECK_ABORT=1)");
+      GRID_ASSERT(pass && "rational bounds check failed (bounds_check_abort is set)");
     }
   }
   return pass;
@@ -147,7 +171,7 @@ public:
   OneFlavourSchurCloverRationalAction(FermionOperator &Op, Params &p,
                                       const OneFlavourSchurRationalExtras &x =
                                           OneFlavourSchurRationalExtras())
-      : FermOp(Op), PhiOdd(Op.FermionRedBlackGrid()), param(p), extras(x) {
+      : param(p), extras(x), FermOp(Op), PhiOdd(Op.FermionRedBlackGrid()) {
     AlgRemez remez(param.lo, param.hi, param.precision);
     const int md_degree = extras.md_degree > 0 ? extras.md_degree : param.degree;
     const RealD md_tol = extras.md_tolerance > 0.0 ? extras.md_tolerance : param.tolerance;

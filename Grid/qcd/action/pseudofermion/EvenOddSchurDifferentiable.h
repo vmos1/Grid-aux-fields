@@ -75,8 +75,26 @@ public:
     conformable(fcbgrid,U.Grid());
     conformable(fcbgrid,V.Grid());
 
+    // Inputs on either parity for a checkerboarded force (input_odd picks the
+    // derivative pieces below). The !CheckerboardedForce() branch takes Odd
+    // inputs only: an Even input there would give MoeDeriv/MeoDeriv the wrong parities.
     GRID_ASSERT(U.Checkerboard()==V.Checkerboard());
     const bool input_odd = (U.Checkerboard()==Odd);
+
+    // Forces returned on the full 4D grid (checkerboard including s): same sequence, summed
+    if ( !this->_Mat.CheckerboardedForce() ) {
+      GRID_ASSERT(U.Checkerboard()==Odd);
+      GaugeField ForceO(Force.Grid());
+      GaugeField ForceE(Force.Grid());
+      this->_Mat.Meooe   (V,tmp1);
+      this->_Mat.MooeeInv(tmp1,tmp2);
+      this->_Mat.MoeDeriv(ForceO,U,tmp2,DaggerNo);
+      this->_Mat.MeooeDag   (U,tmp1);
+      this->_Mat.MooeeInvDag(tmp1,tmp2);
+      this->_Mat.MeoDeriv(ForceE,tmp2,V,DaggerNo);
+      Force = -(ForceO+ForceE);
+      return;
+    }
 
     // NOTE Guido: WE DO NOT WANT TO USE THE ucbgrid GRID FOR THE FORCE
     // it is not conformable with the HMC force field
@@ -90,7 +108,7 @@ public:
     //  X^dag Der_oe MeeInv Meo Y      (input on Odd parity)
     //  X^dag Der_eo MooInv Moe Y      (input on Even parity)
     // Use Mooee as nontrivial but gauge field indept
-    this->_Mat.Meooe   (V,tmp1);      // input parity → other parity
+    this->_Mat.Meooe   (V,tmp1);      // input parity -> other parity
     this->_Mat.MooeeInv(tmp1,tmp2);   // diagonal in 'other'
     if (input_odd) this->_Mat.MoeDeriv(ForceO,U,tmp2,DaggerNo);
     else           this->_Mat.MeoDeriv(ForceE,U,tmp2,DaggerNo);
@@ -121,9 +139,29 @@ public:
     conformable(fcbgrid,U.Grid());
     conformable(fcbgrid,V.Grid());
 
+    // Either parity for a checkerboarded force; the !CheckerboardedForce()
+    // branch takes Odd inputs only, as in MpcDeriv.
     GRID_ASSERT(U.Checkerboard()==V.Checkerboard());
     const bool input_odd = (V.Checkerboard()==Odd);
 
+    // Forces returned on the full 4D grid (checkerboard including s): same sequence, summed
+    if ( !this->_Mat.CheckerboardedForce() ) {
+      GRID_ASSERT(V.Checkerboard()==Odd);
+      GaugeField ForceO(Force.Grid());
+      GaugeField ForceE(Force.Grid());
+      this->_Mat.MeooeDag   (V,tmp1);
+      this->_Mat.MooeeInvDag(tmp1,tmp2);
+      this->_Mat.MoeDeriv(ForceO,U,tmp2,DaggerYes);
+      this->_Mat.Meooe   (U,tmp1);
+      this->_Mat.MooeeInv(tmp1,tmp2);
+      this->_Mat.MeoDeriv(ForceE,tmp2,V,DaggerYes);
+      Force = -(ForceO+ForceE);
+      return;
+    }
+
+    // NOTE Guido: WE DO NOT WANT TO USE THE ucbgrid GRID FOR THE FORCE
+    // it is not conformable with the HMC force field
+    // INHERIT FROM THE Force field instead
     GridRedBlackCartesian* forcecb = new GridRedBlackCartesian(Force.Grid());
     GaugeField ForceO(forcecb);
     GaugeField ForceE(forcecb);

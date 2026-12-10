@@ -1,38 +1,62 @@
+/*************************************************************************************
+
+    Grid physics library, www.github.com/paboyle/Grid
+
+    Source file: ./lib/qcd/action/pseudofermion/OneFlavourSchurCloverRationalActionMP.h
+
+    Copyright (C) 2026
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with this program; if not, write to the Free Software Foundation, Inc.,
+    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+    See the full license in the file "LICENSE" in the top level distribution directory
+*************************************************************************************/
+/*  END LEGAL */
 #pragma once
 // Mixed-precision variant of OneFlavourSchurCloverRationalAction.
 //
 // Inherits refresh() and S() from the base (run multishift CG in double once
 // per trajectory; keeping them full-DP avoids any accept/reject bias).
 // Overrides deriv() to use ConjugateGradientMultiShiftMixedPrec for the
-// MD force evaluation — the dominant cost.
-//
-// Used by both gen_qcd_cfgs.cc (Nf=2+1 reference QCD) and gen_txqcd_cfgs.cc
-// (Nf=2 TXQCD light + Nf=1 QCD strange) to keep the strange-quark force
-// computation consistent across drivers.
+// MD force evaluation -- the dominant cost.
 
 #include <Grid/qcd/action/pseudofermion/OneFlavourSchurCloverRationalAction.h>
 #include <Grid/qcd/action/fermion/WilsonCloverFermion.h>
 #include <Grid/qcd/action/fermion/CloverHelpers.h>
 #include <Grid/algorithms/iterative/ConjugateGradientMultiShiftMixedPrec.h>
-// M5 fused clover force (opt-in, HASEN_GRID_FUSED_CLOVER_FORCE=1): resolved through -I$HB/src
-// (build_driver_stock.sh, build_test_*.sh). Local edit, not in the Grid-TXQCD fork copy.
+// Fused clover force (opt-in, HASEN_GRID_FUSED_CLOVER_FORCE=1).
 #include <Grid/qcd/action/pseudofermion/hasen/fused_clover_force.h>
 #include <Grid/qcd/action/pseudofermion/hasen/import_guard.h>
 
-namespace Grid {
+NAMESPACE_BEGIN(Grid);
 
-// A2 phase timers (HASEN_GRID_STRANGE_TIMERS=1, read once, default OFF): deriv() brackets each
+// Phase timers (HASEN_GRID_STRANGE_TIMERS=1, read once, default OFF): deriv() brackets each
 // phase with accelerator_barrier() + usecond() and prints one summary line per call on the
-// boss rank. Pure measurement: no field is touched, so numerics are unchanged; the barriers
-// serialise the stream, so the sum of phases is slightly above an untimed deriv.
-inline bool StrangeTimersEnabled() {
+// boss rank. Only the fused clover force path (HASEN_GRID_FUSED_CLOVER_FORCE on) times its pole
+// loop and prints the line; with the fused force off, the barriers of the phases before the
+// loop still run and nothing is printed. Pure measurement: no field is touched, so numerics are
+// unchanged; the barriers serialise the stream, so the sum of phases is slightly above an
+// untimed deriv. The switch is
+// parsed by ImportSkipEnv (import_guard.h), the strict 0/1 reader of the hasen switches.
+inline bool RationalForceTimersEnabled() {
   static const bool on = ImportSkipEnv("HASEN_GRID_STRANGE_TIMERS");
   return on;
 }
-struct StrangePhaseClock {
+struct RationalPhaseClock {
   bool on;
   double t;
-  explicit StrangePhaseClock(bool o) : on(o), t(0.0) { mark(); }
+  explicit RationalPhaseClock(bool o) : on(o), t(0.0) { mark(); }
   void mark() {
     if (!on) return;
     accelerator_barrier();
@@ -83,9 +107,9 @@ class OneFlavourSchurCloverRationalActionMP
     GaugeField tmp(FermOp.GaugeGrid());
     GridBase *fcbgrid = FermOp.FermionRedBlackGrid();
 
-    // A2 timers (microseconds); all clock calls are no-ops with the gate off.
-    const bool tm = StrangeTimersEnabled();
-    StrangePhaseClock clk(tm);
+    // Phase timers (microseconds); all clock calls are no-ops with the gate off.
+    const bool tm = RationalForceTimersEnabled();
+    RationalPhaseClock clk(tm);
     double t_setup = 0, t_solve = 0, t_mpc = 0, t_mpcd = 0, t_mpcdag = 0, t_axpy = 0;
     double t_moo = 0, t_chain = 0, t_mee = 0, t_finish = 0;
     double t_impD = 0, t_prec = 0, t_impF = 0;
@@ -97,15 +121,9 @@ class OneFlavourSchurCloverRationalActionMP
     // (Not FermOp.Umu, which is the internally-doubled -0.5*U storage and
     // would get re-doubled if fed to opF_.ImportGauge.)
     typename ImplF::GaugeField UmuF(opF_.GaugeGrid());
-    {
-      typename ImplD::GaugeLinkField U_d(U.Grid());
-      typename ImplF::GaugeLinkField U_f(opF_.GaugeGrid());
-      for (int mu = 0; mu < Nd; ++mu) {
-        U_d = PeekIndex<LorentzIndex>(U, mu);
-        precisionChange(U_f, U_d);
-        PokeIndex<LorentzIndex>(UmuF, U_f, mu);
-      }
-    }
+    // With HASEN_GRID_FAST_LINKS on (the default) one precisionChange with a persistent workspace
+    // (hasen/fast_import.h), with =0 the per-direction PeekIndex / precisionChange / PokeIndex.
+    HasenGaugeToSingle(UmuF, U);
     clk.lap(t_prec);
     GuardedImportGauge(opF_, UmuF);
     clk.lap(t_impF);
@@ -123,8 +141,8 @@ class OneFlavourSchurCloverRationalActionMP
     dSdU = Zero();
     clk.lap(t_axpy);
     if (FusedCloverForceEnabled()) {
-      // M5 fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE=1, src/clover_force/
-      // fused_clover_force.h): per pole the hopping derivatives are unchanged; the four
+      // Fused clover force (HASEN_GRID_FUSED_CLOVER_FORCE=1, hasen/fused_clover_force.h):
+      // per pole the hopping derivatives are unchanged; the four
       // MooDeriv/MeeDeriv calls of the loop below become four outer products with the pole's
       // residue a_k (the loop adds each result as dSdU + ak * tmp), accumulated over all poles,
       // and ONE clover pass after the loop (4*Npole calls -> 1).
@@ -156,7 +174,7 @@ class OneFlavourSchurCloverRationalActionMP
       fused.Finish(FermOp, tmp, "OneFlavourSchurCloverRationalActionMP");
       dSdU = dSdU + tmp;
       clk.lap(t_finish);
-      if (tm) StrangeTimersReport(U, Npole, t_setup, t_solve, t_mpc, t_mpcd, t_mpcdag, t_axpy,
+      if (tm) TimersReport(U, Npole, t_setup, t_solve, t_mpc, t_mpcd, t_mpcdag, t_axpy,
                                   t_moo, t_chain, t_mee, t_finish, t_impD, t_prec, t_impF,
                                   tmp, Y, X);
       return;
@@ -180,18 +198,19 @@ class OneFlavourSchurCloverRationalActionMP
   }
 
  private:
-  // A2: print one summary line (seconds, boss rank) for the call just finished, plus a probe of
-  // where one MpcDeriv spends its time. The probe re-runs the body of the stock
+  // Print one summary line (seconds, boss rank) for the call just finished, plus a probe of
+  // where one MpcDeriv spends its time. The probe re-runs the body of
   // SchurDifferentiableOperator::MpcDeriv (public pieces only) once on the last pole's Y, X, into
   // the scratch field `scr`, with a clock between its steps; it changes no result.
-  void StrangeTimersReport(const GaugeField &U, int Npole, double t_setup, double t_solve,
-                           double t_mpc, double t_mpcd, double t_mpcdag, double t_axpy,
-                           double t_moo, double t_chain, double t_mee, double t_finish,
-                           double t_impD, double t_prec, double t_impF, GaugeField &scr, const FermionField &Yp, const FermionField &Xp) {
+  void TimersReport(const GaugeField &U, int Npole, double t_setup, double t_solve,
+                    double t_mpc, double t_mpcd, double t_mpcdag, double t_axpy,
+                    double t_moo, double t_chain, double t_mee, double t_finish,
+                    double t_impD, double t_prec, double t_impF, GaugeField &scr,
+                    const FermionField &Yp, const FermionField &Xp) {
     auto &FermOp = this->FermOp;
     GridBase *fcbgrid = FermOp.FermionRedBlackGrid();
     double p_grid = 0, p_chain = 0, p_hop = 0, p_asm = 0, p_neg = 0;
-    StrangePhaseClock pc(true);
+    RationalPhaseClock pc(true);
     GridRedBlackCartesian *forcecb = new GridRedBlackCartesian(scr.Grid());
     GaugeField ForceO(forcecb);
     GaugeField ForceE(forcecb);
@@ -224,17 +243,17 @@ class OneFlavourSchurCloverRationalActionMP
       const std::ios_base::fmtflags f0 = std::cout.flags();
       const std::streamsize p0 = std::cout.precision();
       std::cout << GridLogMessage << std::fixed << std::setprecision(4)
-                << "[StrangeTimers] deriv s: importD " << t_impD * s << " precisionChange "
+                << "[RationalForceTimers] deriv s: importD " << t_impD * s << " precisionChange "
                 << t_prec * s << " importF " << t_impF * s << " setup(rest) " << t_setup * s
                 << " solve " << t_solve * s
                 << " | " << Npole << " poles: Mpc " << t_mpc * s << " MpcDeriv " << t_mpcd * s
                 << " MpcDagDeriv " << t_mpcdag * s << " axpy(2/pole) " << t_axpy * s
                 << " Moo(fused,2/pole) " << t_moo * s << " MeeChain " << t_chain * s
                 << " Mee(fused,2/pole) " << t_mee * s << " | Finish+add " << t_finish * s
-                << " || sum20 " << (t_mpcd + t_mpcdag) * s << " per-call "
+                << " || MpcDeriv+MpcDagDeriv " << (t_mpcd + t_mpcdag) * s << " per-call "
                 << (t_mpcd + t_mpcdag) * s / (2.0 * n) << std::endl;
       std::cout << GridLogMessage << std::fixed << std::setprecision(5)
-                << "[StrangeTimers] probe, one MpcDeriv-equivalent s: forcecb+allocs "
+                << "[RationalForceTimers] probe, one MpcDeriv-equivalent s: forcecb+allocs "
                 << p_grid * s << " Meooe/MooeeInv chains " << p_chain * s
                 << " MoeDeriv+MeoDeriv " << p_hop * s << " AssembleForce " << p_asm * s
                 << " negate " << p_neg * s << std::endl;
@@ -248,4 +267,4 @@ class OneFlavourSchurCloverRationalActionMP
   int reliable_freq_;
 };
 
-}  // namespace Grid
+NAMESPACE_END(Grid);
